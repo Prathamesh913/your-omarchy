@@ -46,6 +46,14 @@ impl Paths {
         self.home.join(".bash_history")
     }
 
+    pub fn zsh_history(&self) -> PathBuf {
+        self.home.join(".zsh_history")
+    }
+
+    pub fn fish_history(&self) -> PathBuf {
+        self.home.join(".local/share/fish/fish_history")
+    }
+
     pub fn xbel(&self) -> PathBuf {
         self.home.join(".local/share/recently-used.xbel")
     }

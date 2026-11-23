@@ -117,7 +117,7 @@ Everything is local. No network calls, nothing uploaded, no account.
 | Screen-time heatmap | `~/.local/state/screentime.json` (omasot plugin) |
 | Focus time per app | `your-omarchy-track` → `~/.local/state/your-omarchy/` |
 | Commits, languages, repos | `~/Projects/*/.git`, filtered by your `git user.name` |
-| Terminal habits | `~/.bash_history` |
+| Terminal habits | `~/.bash_history`, `~/.zsh_history`, `~/.local/share/fish/fish_history` |
 | Keybinds, theme, toolkit | `~/.config/hypr/`, `~/.config/omarchy/`, `lazy-lock.json`, `fc-list` |
 | Clipboard history | `~/.local/state/omarchy/clipboard-history.json` |
 | AI co-pilots | `~/.local/state/omarchy/agents/usage/*.json` |

@@ -17,29 +17,58 @@ pub struct Shell {
     pub clipboard_domains: Vec<(String, usize)>,
 }
 
+/// Each shell writes history in its own dialect: bash plain lines, zsh optional
+/// `: <epoch>:<duration>;<command>` prefixes, fish a little YAML-ish record.
+#[derive(Debug, Clone, Copy)]
+enum Flavor {
+    Bash,
+    Zsh,
+    Fish,
+}
+
 pub fn collect(paths: &Paths) -> Shell {
-    let history = std::fs::read_to_string(paths.bash_history()).unwrap_or_default();
+    let histories = read_histories(paths);
     let xbel = std::fs::read_to_string(paths.xbel()).unwrap_or_default();
     let clipboard = std::fs::read_to_string(paths.clipboard_history()).unwrap_or_default();
 
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut commands = 0;
+    for (flavor, history) in &histories {
+        accumulate(*flavor, history, &mut counts, &mut commands);
+    }
+
     Shell {
         first_document_at: first_visit(&xbel),
-        ..history_stats(&history)
+        ..finish_history(counts, commands)
     }
     .with_clipboard(&clipboard)
 }
 
-fn history_stats(history: &str) -> Shell {
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    let mut commands = 0;
+/// Read every shell history that exists. Users switch shells and keep old files
+/// around; a union is more honest than guessing from `$SHELL` alone.
+fn read_histories(paths: &Paths) -> Vec<(Flavor, String)> {
+    [
+        (Flavor::Bash, paths.bash_history()),
+        (Flavor::Zsh, paths.zsh_history()),
+        (Flavor::Fish, paths.fish_history()),
+    ]
+    .into_iter()
+    .filter_map(|(flavor, path)| std::fs::read_to_string(path).ok().map(|raw| (flavor, raw)))
+    .collect()
+}
 
+fn accumulate(
+    flavor: Flavor,
+    history: &str,
+    counts: &mut HashMap<String, usize>,
+    commands: &mut usize,
+) {
     for line in history.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
+        let Some(command) = command_of(flavor, line) else {
             continue;
-        }
-        commands += 1;
-        let Some(word) = line.split_whitespace().next() else {
+        };
+        *commands += 1;
+        let Some(word) = command.split_whitespace().next() else {
             continue;
         };
         // History picks up continuation lines, flags and pipes; only keep real commands.
@@ -48,14 +77,13 @@ fn history_stats(history: &str) -> Shell {
                 .chars()
                 .all(|c| c.is_alphanumeric() || "._-:".contains(c));
         if plausible {
-            *counts.entry(word).or_default() += 1;
+            *counts.entry(word.to_string()).or_default() += 1;
         }
     }
+}
 
-    let mut top: Vec<(String, usize)> = counts
-        .into_iter()
-        .map(|(word, count)| (word.to_string(), count))
-        .collect();
+fn finish_history(mut counts: HashMap<String, usize>, commands: usize) -> Shell {
+    let mut top: Vec<(String, usize)> = counts.drain().collect();
     top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     top.truncate(8);
 
@@ -64,6 +92,40 @@ fn history_stats(history: &str) -> Shell {
         top_commands: top,
         ..Shell::default()
     }
+}
+
+fn command_of<'a>(flavor: Flavor, raw: &'a str) -> Option<&'a str> {
+    let line = raw.trim();
+    if line.is_empty() {
+        return None;
+    }
+
+    match flavor {
+        // fish writes one `- cmd: <command>` header per entry and metadata after it.
+        Flavor::Fish => line
+            .strip_prefix("- cmd:")
+            .map(str::trim)
+            .filter(|command| !command.is_empty()),
+        Flavor::Zsh => {
+            let command = strip_zsh_timestamp(line).unwrap_or(line).trim();
+            (!command.is_empty() && !command.starts_with('#')).then_some(command)
+        }
+        Flavor::Bash => (!line.starts_with('#')).then_some(line),
+    }
+}
+
+/// `: 1700000000:0;git status` -> `git status`, but only when it really is one.
+fn strip_zsh_timestamp(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix(": ")?;
+    let (stamp, rest) = rest.split_once(':')?;
+    if stamp.is_empty() || !stamp.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let (duration, command) = rest.split_once(';')?;
+    if !duration.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    Some(command)
 }
 
 fn first_visit(xbel: &str) -> Option<DateTime<FixedOffset>> {
@@ -148,6 +210,48 @@ mod tests {
     }
 
     #[test]
+    fn strips_zsh_extended_timestamps() {
+        assert_eq!(
+            strip_zsh_timestamp(": 1700000000:0;git status"),
+            Some("git status")
+        );
+        assert_eq!(strip_zsh_timestamp("git status"), None);
+        assert_eq!(strip_zsh_timestamp(": not-a-stamp:0;git status"), None);
+    }
+
+    #[test]
+    fn counts_zsh_commands() {
+        let history = ": 1700000000:0;git status\n: 1700000001:0;clear\n: 1700000002:0;git push\n: 1700000003:0;clear\n";
+        let shell = history_stats_with(Flavor::Zsh, history);
+        assert_eq!(shell.commands, 4);
+        assert_eq!(shell.top_commands[0], ("clear".to_string(), 2));
+        assert_eq!(shell.top_commands[1], ("git".to_string(), 2));
+    }
+
+    #[test]
+    fn counts_fish_commands_and_skips_metadata() {
+        let history = "- cmd: git status\n  when: 1700000000\n  paths:\n    - /tmp\n- cmd: clear\n  when: 1700000001\n- cmd: git push\n  when: 1700000002\n";
+        let shell = history_stats_with(Flavor::Fish, history);
+        assert_eq!(shell.commands, 3);
+        assert_eq!(shell.top_commands[0], ("git".to_string(), 2));
+    }
+
+    #[test]
+    fn reads_whichever_history_files_exist() {
+        let home = std::env::temp_dir().join(format!("wrapped-shell-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let paths = Paths::at(&home);
+        std::fs::create_dir_all(paths.home.join(".local/share/fish")).unwrap();
+        std::fs::write(paths.zsh_history(), ": 1700000000:0;git status\n").unwrap();
+        std::fs::write(paths.fish_history(), "- cmd: git push\n").unwrap();
+
+        let shell = collect(&paths);
+        assert_eq!(shell.commands, 2);
+        assert_eq!(shell.top_commands[0], ("git".to_string(), 2));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn finds_the_oldest_recent_file() {
         let xbel = r#"
           <bookmark href="file:///a" visited="2026-08-02T10:00:00Z"/>
@@ -178,5 +282,16 @@ mod tests {
             .with_clipboard(r#"[{"type":"image"},{"type":"text"},{"type":"image"}]"#);
         assert_eq!(shell.clipboard_items, 3);
         assert_eq!(shell.clipboard_images, 2);
+    }
+
+    fn history_stats(history: &str) -> Shell {
+        history_stats_with(Flavor::Bash, history)
+    }
+
+    fn history_stats_with(flavor: Flavor, history: &str) -> Shell {
+        let mut counts = HashMap::new();
+        let mut commands = 0;
+        accumulate(flavor, history, &mut counts, &mut commands);
+        finish_history(counts, commands)
     }
 }

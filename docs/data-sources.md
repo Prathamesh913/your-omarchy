@@ -50,7 +50,9 @@ One JSON per agent (claude, opencode, codex, deepseek, copilot, cursor, grok, â€
 
 - `~/.local/state/opencode`, `~/.local/state/claude` style app state dirs
 - `~/.bash_history` (65 KB): 296 `clear`, 262 `echo`, 193 `git`, 117 `sudo`, 105 `opencode`, 55 `npm`
-- No atuin / zsh history / fish history on this box.
+- The collector also reads `~/.zsh_history` (stripping `: <epoch>:<duration>;` prefixes) and
+  `~/.local/share/fish/fish_history` (`- cmd:` records) whenever they exist.
+- No atuin, zsh history or fish history on this box.
 
 ## Desktop config / customization
 
