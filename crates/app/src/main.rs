@@ -63,37 +63,61 @@ fn main() {
                 .get(index + 1)
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| std::path::PathBuf::from("your-omarchy"));
+            let (every, format) = export_choice(&args);
+
             let result = match kind {
                 "week" | "month" => match cli::parse_period(kind, value) {
                     Ok(period) => {
                         let store = Store::discover();
                         let summary = summary::load(&store, period);
-                        export::write_period(&summary, &palette, &out)
+                        if every {
+                            export::write_period_all(&summary, &palette, &out)
+                        } else {
+                            export::write_period_format(&summary, &palette, &out, format)
+                                .map(|path| vec![path])
+                        }
                     }
                     Err(error) => {
                         eprintln!("{error}");
                         std::process::exit(2);
                     }
                 },
-                "year" => export::write(&Wrapped::load(&paths), &palette, &out),
+                "year" => {
+                    let wrapped = Wrapped::load(&paths);
+                    if every {
+                        export::write_all(&wrapped, &palette, &out)
+                    } else {
+                        export::write_format(&wrapped, &palette, &out, format)
+                            .map(|path| vec![path])
+                    }
+                }
                 other => {
                     eprintln!("unknown period `{other}`; use week, month or year");
                     std::process::exit(2);
                 }
             };
             match result {
-                Ok(path) => println!("{}", path.display()),
+                Ok(paths) => {
+                    for path in paths {
+                        println!("{}", path.display());
+                    }
+                }
                 Err(error) => eprintln!("export failed: {error}"),
             }
             return;
         }
 
-        let (slides, badge) = match kind {
+        let (slides, badge, studio) = match kind {
             "week" | "month" => match cli::parse_period(kind, value) {
-                Ok(period) => (
-                    slides::build_period(&paths, period, &slides::user_name()),
-                    slides::period_badge(&paths, period),
-                ),
+                Ok(period) => {
+                    let store = Store::discover();
+                    let summary = summary::load(&store, period);
+                    (
+                        slides::build_period(&paths, period, &slides::user_name()),
+                        slides::period_badge(&paths, period),
+                        Some(export::bundle_period(&summary, &palette)),
+                    )
+                }
                 Err(error) => {
                     eprintln!("{error}");
                     std::process::exit(2);
@@ -101,14 +125,18 @@ fn main() {
             },
             "year" => {
                 let wrapped = Wrapped::load(&paths);
-                (slides::build(&wrapped, &paths), None)
+                (
+                    slides::build(&wrapped, &paths),
+                    None,
+                    Some(export::bundle_year(&wrapped, &palette)),
+                )
             }
             other => {
                 eprintln!("unknown period `{other}`; use week, month or year");
                 std::process::exit(2);
             }
         };
-        run_deck(slides, palette, start, badge, windowed);
+        run_deck(slides, palette, start, badge, windowed, studio);
         return;
     }
 
@@ -125,15 +153,52 @@ fn main() {
             .get(index + 1)
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from("your-omarchy"));
-        match export::write(&wrapped, &palette, &out) {
-            Ok(path) => println!("{}", path.display()),
+        let (every, format) = export_choice(&args);
+        let result = if every {
+            export::write_all(&wrapped, &palette, &out)
+        } else {
+            export::write_format(&wrapped, &palette, &out, format).map(|path| vec![path])
+        };
+        match result {
+            Ok(paths) => {
+                for path in paths {
+                    println!("{}", path.display());
+                }
+            }
             Err(error) => eprintln!("export failed: {error}"),
         }
         return;
     }
 
+    let studio = Some(export::bundle_year(&wrapped, &palette));
     let slides = slides::build(&wrapped, &paths);
-    run_deck(slides, palette, start, None, windowed);
+    run_deck(slides, palette, start, None, windowed, studio);
+}
+
+/// `--format` parsing shared by both export paths. `all` is not a `Format`
+/// variant, so it gets its own bool.
+fn export_choice(args: &[String]) -> (bool, export::Format) {
+    let raw = args
+        .iter()
+        .position(|arg| arg == "--format")
+        .and_then(|index| args.get(index + 1))
+        .map(String::as_str);
+    if raw
+        .map(|value| value.eq_ignore_ascii_case("all"))
+        .unwrap_or(false)
+    {
+        return (true, export::Format::Banner);
+    }
+    match raw {
+        Some(value) => match export::Format::from_arg(value) {
+            Some(format) => (false, format),
+            None => {
+                eprintln!("unknown format `{value}`; use story, square, banner, terminal or all");
+                std::process::exit(2);
+            }
+        },
+        None => (false, export::Format::Banner),
+    }
 }
 
 fn run_deck(
@@ -142,6 +207,7 @@ fn run_deck(
     start: usize,
     badge: Option<String>,
     windowed: bool,
+    studio: Option<export::ShareBundle>,
 ) {
     Application::new().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
@@ -163,8 +229,9 @@ fn run_deck(
                 {
                     let palette = palette.clone();
                     move |window, cx| {
-                        let deck =
-                            cx.new(|cx| view::Deck::new(slides, palette.clone(), start, badge, cx));
+                        let deck = cx.new(|cx| {
+                            view::Deck::new(slides, palette.clone(), start, badge, studio, cx)
+                        });
                         let focus = deck.read(cx).focus_handle();
                         window.focus(&focus);
                         deck

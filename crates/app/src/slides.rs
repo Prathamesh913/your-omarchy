@@ -43,6 +43,7 @@ pub enum Slide {
         second: String,
         second_count: u64,
         aur: u64,
+        caption: String,
     },
     Shipped {
         commits: u64,
@@ -95,6 +96,7 @@ pub enum Slide {
         latest: String,
         night: String,
         streak: String,
+        caption: String,
     },
     Apps {
         /// (label, time, icon)
@@ -104,6 +106,7 @@ pub enum Slide {
     Terminal {
         rows: Vec<(String, String)>,
         commands: u64,
+        caption: String,
     },
     Agents {
         name: String,
@@ -152,6 +155,13 @@ pub enum Slide {
         year: i32,
         hostname: String,
     },
+    Archetype {
+        title: String,
+        badge: String,
+        tagline: String,
+        criteria: Vec<String>,
+        quote: String,
+    },
 }
 
 impl Slide {
@@ -182,6 +192,7 @@ impl Slide {
             Slide::Empty { .. } => "NOT YET",
             Slide::Spine { .. } => "THE YEAR",
             Slide::Finale { .. } => "THAT'S A WRAP",
+            Slide::Archetype { .. } => "YOUR ARCHETYPE",
         }
     }
 }
@@ -252,6 +263,7 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
             second: month_day(second.0),
             second_count: second.1 as u64,
             aur: wrapped.pacman.aur_packages.len() as u64,
+            caption: install_day_caption(count as u64),
         });
     }
 
@@ -344,6 +356,7 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
             latest: screen.latest_hour.map(hour_label).unwrap_or_default(),
             night: format!("{:.0}", screen.night_share * 100.0),
             streak: screen.longest_streak.to_string(),
+            caption: screen_caption(screen.night_share, screen.latest_hour),
         });
     }
 
@@ -439,6 +452,7 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
                 .map(|(command, count)| (command.clone(), count.to_string()))
                 .collect(),
             commands: wrapped.shell.commands as u64,
+            caption: terminal_caption(&wrapped.shell.top_commands),
         });
     }
 
@@ -469,6 +483,8 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
             edits: thousands(wrapped.system.config_edits as u64),
         });
     }
+
+    slides.push(archetype_slide(wrapped.archetype()));
 
     let mut events: Vec<(NaiveDate, String, String, bool)> = Vec::new();
     if let Some(installed) = wrapped.installed_at {
@@ -649,6 +665,68 @@ fn compact(n: u64) -> String {
     }
 }
 
+fn archetype_slide(profile: your_omarchy_core::ArchetypeProfile) -> Slide {
+    Slide::Archetype {
+        title: profile.title().to_string(),
+        badge: profile.badge().to_string(),
+        tagline: profile.tagline().to_string(),
+        criteria: profile.criteria,
+        quote: profile.signature,
+    }
+}
+
+/// Moving day gets louder the more packages arrived.
+fn install_day_caption(count: u64) -> String {
+    match count {
+        0..=4 => "A quiet day. Even monoliths begin with a single package.".into(),
+        5..=19 => format!("{count} packages. Restraint, or a very specific shopping list."),
+        20..=59 => format!("{count} packages in one day. The moving truck only needed one trip."),
+        60..=149 => format!("{count} packages. You did not move in; you annexed the machine."),
+        _ => format!("{count} packages in a single day. The AUR briefly considered you a threat."),
+    }
+}
+
+/// Late-night screen time is a personality, not a schedule.
+fn screen_caption(night_share: f32, latest: Option<u8>) -> String {
+    let night = night_share * 100.0;
+    if let Some(hour) = latest.filter(|hour| *hour < 5 && night >= 25.0) {
+        format!(
+            "Your latest session ran until {}. Sleep is a package you never installed.",
+            hour_label(hour)
+        )
+    } else if night >= 40.0 {
+        format!("{night:.0}% of it happened after 10pm. The sun has filed a missing person report.")
+    } else if night >= 20.0 {
+        format!("{night:.0}% after 10pm. Consistent, if not exactly healthy.")
+    } else {
+        "Mostly daylight hours. Suspiciously well-adjusted.".into()
+    }
+}
+
+/// The top command says more about a person than the total does.
+fn terminal_caption(top: &[(String, usize)]) -> String {
+    let Some((command, count)) = top.first() else {
+        return "The ones you reached for without thinking.".into();
+    };
+    match command.as_str() {
+        "clear" => format!(
+            "You typed clear {count} times. The terminal was already clean, but your mind needed peace."
+        ),
+        "git" => format!(
+            "{count} git commands. Most of them were status. Trust issues, quantified."
+        ),
+        "ls" => format!("{count} ls commands. The files had not moved since the last one."),
+        "sudo" => {
+            format!("{count} sudo commands. With great power comes a lot of retyping.")
+        }
+        "cd" => format!("{count} cd commands. You were mostly going in circles, elegantly."),
+        "nvim" | "vim" => {
+            format!("{count} editor launches. Exiting was never the hard part.")
+        }
+        _ => "The ones you reached for without thinking.".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -687,6 +765,62 @@ mod tests {
         assert_eq!(app_label("zen"), "Zen");
         assert_eq!(app_label("Alacritty"), "Alacritty");
         assert_eq!(app_label("com.mitchellh.ghostty"), "Ghostty");
+    }
+
+    #[test]
+    fn terminal_caption_reads_the_top_command() {
+        let clear = terminal_caption(&[("clear".into(), 412)]);
+        assert!(clear.contains("412"));
+        assert!(clear.contains("peace"));
+
+        let git = terminal_caption(&[("git".into(), 97)]);
+        assert!(git.contains("Trust issues"));
+
+        let other = terminal_caption(&[("cargo".into(), 12)]);
+        assert_eq!(other, "The ones you reached for without thinking.");
+    }
+
+    #[test]
+    fn install_day_copy_scales_with_the_haul() {
+        assert!(install_day_caption(3).contains("quiet"));
+        assert!(install_day_caption(31).contains("moving truck"));
+        assert!(install_day_caption(220).contains("AUR"));
+    }
+
+    #[test]
+    fn screen_caption_calls_out_late_nights() {
+        assert!(screen_caption(0.62, Some(3)).contains("Sleep is a package"));
+        assert!(screen_caption(0.45, Some(20)).contains("missing person"));
+        assert!(screen_caption(0.05, Some(19)).contains("well-adjusted"));
+    }
+
+    #[test]
+    fn yearly_deck_includes_the_archetype_slide() {
+        let home = std::env::temp_dir().join(format!(
+            "your-omarchy-archetype-slide-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let paths = your_omarchy_core::Paths::at(&home);
+
+        let slides = build(&Wrapped::default(), &paths);
+        let archetype = slides
+            .iter()
+            .find_map(|slide| match slide {
+                Slide::Archetype {
+                    title,
+                    criteria,
+                    quote,
+                    ..
+                } => Some((title, criteria, quote)),
+                _ => None,
+            })
+            .expect("yearly deck should carry an archetype");
+
+        assert!(!archetype.0.is_empty());
+        assert_eq!(archetype.1.len(), 3);
+        assert!(!archetype.2.is_empty());
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
 
@@ -818,6 +952,9 @@ pub fn build_period(paths: &your_omarchy_core::Paths, period: Period, who: &str)
     }
 
     let has_content = slides.len() > 1;
+    if has_content {
+        slides.push(archetype_slide(summary.archetype()));
+    }
     if !has_content {
         slides.push(Slide::Empty {
             headline: "Nothing tracked yet".into(),

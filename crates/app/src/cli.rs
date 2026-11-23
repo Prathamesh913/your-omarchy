@@ -294,6 +294,7 @@ Your Omarchy
   your-omarchy doctor              check sources, tracker and optional tools
   your-omarchy backfill            rebuild daily rollups from history
   your-omarchy --export <path>     write the yearly 1080x1350 share card
+  your-omarchy --export <path> --format story|square|banner|terminal|all
   your-omarchy recap week --export ~/week
   your-omarchy recap month --export ~/month
 "

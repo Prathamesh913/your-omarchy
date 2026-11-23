@@ -95,11 +95,25 @@ backfilled guess never looks measured.
 
 ```sh
 your-omarchy --export ~/wrapped-2026
+your-omarchy --export ~/wrapped-2026 --format story
 your-omarchy recap week --export ~/week
 your-omarchy recap month --export ~/month --period 2026-10
 ```
 
-1080×1350. Writes an SVG, then a PNG when `rsvg-convert` is available.
+Four shapes, all rendered from the same numbers:
+
+| Format | Size | Use |
+| --- | --- | --- |
+| `story` | 1080×1920 | stories, phones |
+| `square` | 1080×1080 | feed posts |
+| `banner` | 1080×1350 | the standard card (default) |
+| `terminal` | text + ANSI | paste into a terminal or chat |
+
+`--format all` writes every shape. Each raster format writes an SVG, then a PNG when
+`rsvg-convert` is available.
+
+The finale slide carries the same studio: pick a format, copy it with `wl-copy`, or save it
+to `~/Pictures/your-omarchy`.
 
 <p align="center">
   <img src="docs/card.png" width="45%" alt="Yearly share card">
@@ -153,12 +167,12 @@ second. Idle and lock come from `loginctl`.
 
 ```
 your-omarchy [--windowed] [--slide N]
-your-omarchy recap week|month|year [--period DATE] [--export PATH]
+your-omarchy recap week|month|year [--period DATE] [--export PATH [--format FORMAT]]
 your-omarchy setup
 your-omarchy doctor
 your-omarchy backfill
 your-omarchy notify
-your-omarchy --export PATH
+your-omarchy --export PATH [--format FORMAT]
 ```
 
 `doctor` is the honest one:

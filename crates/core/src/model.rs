@@ -7,7 +7,7 @@ use crate::{
 };
 
 /// Everything the slides can talk about, collected once at startup.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Wrapped {
     pub hostname: String,
     pub installed_at: Option<DateTime<FixedOffset>>,
@@ -61,5 +61,10 @@ impl Wrapped {
 
     pub fn tracked_minutes_total(&self) -> u32 {
         self.apps.iter().map(|a| a.seconds / 60).sum::<u64>() as u32
+    }
+
+    /// The personality the yearly deck and share cards agree on.
+    pub fn archetype(&self) -> crate::archetype::ArchetypeProfile {
+        crate::archetype::evaluate(&crate::archetype::Signals::from_wrapped(self))
     }
 }

@@ -26,6 +26,14 @@ pub struct PeriodSummary {
     pub measured_days: usize,
 }
 
+impl PeriodSummary {
+    /// Period decks have less to go on than the yearly one: focus, screen time,
+    /// commits, installs and agents are enough to keep the archetype honest.
+    pub fn archetype(&self) -> crate::archetype::ArchetypeProfile {
+        crate::archetype::evaluate(&crate::archetype::Signals::from_summary(self))
+    }
+}
+
 pub fn load(store: &Store, period: Period) -> PeriodSummary {
     let mut summary = PeriodSummary {
         period,

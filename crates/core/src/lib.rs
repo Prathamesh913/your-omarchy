@@ -2,6 +2,7 @@
 //! the plugin directory, screen-time buckets, agent usage and focus intervals.
 
 pub mod agents;
+pub mod archetype;
 pub mod backfill;
 pub mod git;
 pub mod icons;
@@ -19,6 +20,7 @@ pub mod text;
 pub mod tracked;
 
 pub use agents::{Agent, Agents};
+pub use archetype::{Archetype, ArchetypeProfile, Signals};
 pub use git::Git;
 pub use model::Wrapped;
 pub use pacman::Pacman;
