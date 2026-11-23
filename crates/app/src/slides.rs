@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Datelike, Local, NaiveDate};
 use your_omarchy_core::period::Period;
@@ -12,6 +12,30 @@ use your_omarchy_core::Wrapped;
 /// Below this the "most used apps" slide would be a rounding error.
 const MIN_TRACKED_MINUTES: u32 = 5;
 
+/// One day in the heatmap. The date and the day's apps travel with the cells so
+/// the deck can answer a hover without looking anything up again.
+#[derive(Debug, Clone, Default)]
+pub struct HeatmapDay {
+    pub label: String,
+    pub date: Option<NaiveDate>,
+    /// 24 hourly buckets, minutes active.
+    pub buckets: Vec<u32>,
+    /// (app label, focused seconds) for the day, already sorted.
+    pub top_apps: Vec<(String, u64)>,
+}
+
+/// One event on the "spine" timeline. The short date is what the line shows;
+/// the full date is for the popover.
+#[derive(Debug, Clone)]
+pub struct SpineEvent {
+    pub date: String,
+    pub full_date: String,
+    pub title: String,
+    pub detail: String,
+    pub major: bool,
+}
+
+#[derive(Debug, Clone)]
 pub enum Slide {
     Cover {
         hostname: String,
@@ -77,8 +101,8 @@ pub enum Slide {
         installed: String,
     },
     Heatmap {
-        /// day label -> 24 hourly buckets
-        columns: Vec<(String, Vec<u32>)>,
+        /// One entry per day column (or row, in week view).
+        columns: Vec<HeatmapDay>,
         max: u32,
         total: String,
         span: String,
@@ -119,9 +143,14 @@ pub enum Slide {
         edits: String,
     },
     Spine {
-        /// (date label, title, detail, major)
-        events: Vec<(String, String, String, bool)>,
+        events: Vec<SpineEvent>,
         span: String,
+    },
+    PluginCard {
+        kicker: String,
+        headline: String,
+        caption: String,
+        rows: Vec<(String, String)>,
     },
     PeriodCover {
         big: String,
@@ -155,7 +184,7 @@ pub enum Slide {
 }
 
 impl Slide {
-    pub fn kicker(&self) -> &'static str {
+    pub fn kicker(&self) -> &str {
         match self {
             Slide::Cover { .. } => "OMARCHY WRAPPED",
             Slide::DayZero { .. } => "DAY ZERO",
@@ -181,6 +210,7 @@ impl Slide {
             Slide::Outro { .. } => "THAT'S A WRAP",
             Slide::Empty { .. } => "NOT YET",
             Slide::Spine { .. } => "THE YEAR",
+            Slide::PluginCard { kicker, .. } => kicker,
             Slide::Finale { .. } => "THAT'S A WRAP",
         }
     }
@@ -289,7 +319,8 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
 
     let screen = &wrapped.screen;
     if !screen.days.is_empty() {
-        let columns: Vec<(String, Vec<u32>)> = screen
+        let store = Store::at(paths.your_omarchy_state());
+        let columns: Vec<HeatmapDay> = screen
             .days
             .iter()
             .map(|(date, hours)| {
@@ -299,12 +330,21 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
                         row[*hour as usize] = *minutes;
                     }
                 }
-                (month_day(*date), row)
+                let top_apps = store
+                    .day(*date)
+                    .map(|day| top_apps(&day.focus, 4))
+                    .unwrap_or_default();
+                HeatmapDay {
+                    label: month_day(*date),
+                    date: Some(*date),
+                    buckets: row,
+                    top_apps,
+                }
             })
             .collect();
         let max = columns
             .iter()
-            .flat_map(|(_, row)| row.iter())
+            .flat_map(|day| day.buckets.iter())
             .copied()
             .max()
             .unwrap_or(1)
@@ -470,6 +510,8 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
         });
     }
 
+    append_plugin_cards(&mut slides, paths);
+
     let mut events: Vec<(NaiveDate, String, String, bool)> = Vec::new();
     if let Some(installed) = wrapped.installed_at {
         events.push((
@@ -533,7 +575,13 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
         slides.push(Slide::Spine {
             events: events
                 .into_iter()
-                .map(|(date, title, detail, major)| (month_day(date), title, detail, major))
+                .map(|(date, title, detail, major)| SpineEvent {
+                    date: month_day(date),
+                    full_date: full_date(date),
+                    title,
+                    detail,
+                    major,
+                })
                 .collect(),
             span,
         });
@@ -649,6 +697,54 @@ fn compact(n: u64) -> String {
     }
 }
 
+/// The busiest apps of one day, for the heatmap hover card.
+fn top_apps(focus: &BTreeMap<String, u64>, limit: usize) -> Vec<(String, u64)> {
+    let mut apps: Vec<(String, u64)> = focus
+        .iter()
+        .filter(|(_, seconds)| **seconds > 0)
+        .map(|(app, seconds)| (app_label(app), *seconds))
+        .collect();
+    apps.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    apps.truncate(limit);
+    apps
+}
+
+/// External plugins can extend the yearly deck with their own cards.
+fn append_plugin_cards(slides: &mut Vec<Slide>, paths: &your_omarchy_core::Paths) {
+    const MAX_CARDS: usize = 8;
+    let mut added = 0;
+    for provider in your_omarchy_core::plugins::provider_decks(paths) {
+        for slide in provider.deck.slides {
+            if added >= MAX_CARDS {
+                return;
+            }
+            let kicker = slide
+                .kicker
+                .unwrap_or_else(|| format!("PLUGIN · {}", provider.name))
+                .to_uppercase();
+            let headline = if slide.headline.trim().is_empty() {
+                provider.name.clone()
+            } else {
+                slide.headline
+            };
+            let rows = slide
+                .rows
+                .into_iter()
+                .filter(|row| !row.label.is_empty() || !row.value.is_empty())
+                .take(6)
+                .map(|row| (row.label, row.value))
+                .collect();
+            slides.push(Slide::PluginCard {
+                kicker,
+                headline,
+                caption: slide.caption.unwrap_or_default(),
+                rows,
+            });
+            added += 1;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -756,12 +852,17 @@ pub fn build_period(paths: &your_omarchy_core::Paths, period: Period, who: &str)
                 } else {
                     month_day(*date)
                 };
-                (label, buckets)
+                HeatmapDay {
+                    label,
+                    date: Some(*date),
+                    buckets,
+                    top_apps: top_apps(&day.focus, 4),
+                }
             })
             .collect::<Vec<_>>();
         let max = columns
             .iter()
-            .flat_map(|(_, row)| row.iter())
+            .flat_map(|day| day.buckets.iter())
             .copied()
             .max()
             .unwrap_or(1)
