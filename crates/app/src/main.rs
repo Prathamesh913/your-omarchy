@@ -67,26 +67,45 @@ fn main() {
                 .get(index + 1)
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| std::path::PathBuf::from("your-omarchy"));
+            let (every, format) = export_choice(&args);
+
             let result = match kind.as_str() {
                 "week" | "month" => match cli::parse_period(&kind, value) {
                     Ok(period) => {
                         let store = Store::discover();
                         let summary = summary::load(&store, period);
-                        export::write_period(&summary, &palette, &out)
+                        if every {
+                            export::write_period_all(&summary, &palette, &out)
+                        } else {
+                            export::write_period_format(&summary, &palette, &out, format)
+                                .map(|path| vec![path])
+                        }
                     }
                     Err(error) => {
                         eprintln!("{error}");
                         std::process::exit(2);
                     }
                 },
-                "year" => export::write(&Wrapped::load(&paths), &palette, &out),
+                "year" => {
+                    let wrapped = Wrapped::load(&paths);
+                    if every {
+                        export::write_all(&wrapped, &palette, &out)
+                    } else {
+                        export::write_format(&wrapped, &palette, &out, format)
+                            .map(|path| vec![path])
+                    }
+                }
                 other => {
                     eprintln!("unknown period `{other}`; use week, month or year");
                     std::process::exit(2);
                 }
             };
             match result {
-                Ok(path) => println!("{}", path.display()),
+                Ok(paths) => {
+                    for path in paths {
+                        println!("{}", path.display());
+                    }
+                }
                 Err(error) => eprintln!("export failed: {error}"),
             }
             return;
@@ -109,14 +128,24 @@ fn main() {
         };
 
         let deck_paths = paths.clone();
+        let deck_palette = palette.clone();
         run_deck(palette, start, windowed, move || match period {
-            Some(period) => (
-                slides::build_period(&deck_paths, period, &slides::user_name()),
-                slides::period_badge(&deck_paths, period),
-            ),
+            Some(period) => {
+                let store = Store::discover();
+                let summary = summary::load(&store, period);
+                (
+                    slides::build_period(&deck_paths, period, &slides::user_name()),
+                    slides::period_badge(&deck_paths, period),
+                    Some(export::bundle_period(&summary, &deck_palette)),
+                )
+            }
             None => {
                 let wrapped = Wrapped::load(&deck_paths);
-                (slides::build(&wrapped, &deck_paths), None)
+                (
+                    slides::build(&wrapped, &deck_paths),
+                    None,
+                    Some(export::bundle_year(&wrapped, &deck_palette)),
+                )
             }
         });
         return;
@@ -134,19 +163,60 @@ fn main() {
             .get(index + 1)
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from("your-omarchy"));
+        let (every, format) = export_choice(&args);
         let wrapped = Wrapped::load(&paths);
-        match export::write(&wrapped, &palette, &out) {
-            Ok(path) => println!("{}", path.display()),
+        let result = if every {
+            export::write_all(&wrapped, &palette, &out)
+        } else {
+            export::write_format(&wrapped, &palette, &out, format).map(|path| vec![path])
+        };
+        match result {
+            Ok(paths) => {
+                for path in paths {
+                    println!("{}", path.display());
+                }
+            }
             Err(error) => eprintln!("export failed: {error}"),
         }
         return;
     }
 
     let deck_paths = paths.clone();
+    let deck_palette = palette.clone();
     run_deck(palette, start, windowed, move || {
         let wrapped = Wrapped::load(&deck_paths);
-        (slides::build(&wrapped, &deck_paths), None)
+        (
+            slides::build(&wrapped, &deck_paths),
+            None,
+            Some(export::bundle_year(&wrapped, &deck_palette)),
+        )
     });
+}
+
+/// `--format` parsing shared by both export paths. `all` is not a `Format`
+/// variant, so it gets its own bool.
+fn export_choice(args: &[String]) -> (bool, export::Format) {
+    let raw = args
+        .iter()
+        .position(|arg| arg == "--format")
+        .and_then(|index| args.get(index + 1))
+        .map(String::as_str);
+    if raw
+        .map(|value| value.eq_ignore_ascii_case("all"))
+        .unwrap_or(false)
+    {
+        return (true, export::Format::Banner);
+    }
+    match raw {
+        Some(value) => match export::Format::from_arg(value) {
+            Some(format) => (false, format),
+            None => {
+                eprintln!("unknown format `{value}`; use story, square, banner, terminal or all");
+                std::process::exit(2);
+            }
+        },
+        None => (false, export::Format::Banner),
+    }
 }
 
 /// Open the window immediately, then collect and swap in the slides. The
@@ -155,7 +225,7 @@ fn run_deck(
     palette: theme::Palette,
     start: usize,
     windowed: bool,
-    load: impl FnOnce() -> (Vec<Slide>, Option<String>) + Send + 'static,
+    load: impl FnOnce() -> (Vec<Slide>, Option<String>, Option<export::ShareBundle>) + Send + 'static,
 ) {
     Application::new().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
@@ -190,9 +260,9 @@ fn run_deck(
 
         let worker = cx.background_executor().spawn(async move { load() });
         cx.spawn(async move |cx| {
-            let (slides, badge) = worker.await;
+            let (slides, badge, studio) = worker.await;
             deck.update(cx, |deck, _window, cx| {
-                deck.set_slides(slides, badge, start, cx)
+                deck.set_slides(slides, badge, studio, start, cx)
             })
             .ok();
         })

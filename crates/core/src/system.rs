@@ -15,6 +15,8 @@ pub struct System {
     pub bind_actions: Vec<(String, usize)>,
     pub config_edits: usize,
     pub desktop_apps: usize,
+    /// Directories in pacman's local database, i.e. packages installed right now.
+    pub packages: Option<usize>,
     /// Boot entries still in the journal; a lower bound, journald rotates.
     pub boots: Option<usize>,
     pub user_scripts: usize,
@@ -41,6 +43,7 @@ pub fn collect(paths: &Paths) -> System {
         bind_actions,
         config_edits: count_backups(&paths.omarchy_config()) + count_backups(&hypr),
         desktop_apps: count_desktop_apps(paths),
+        packages: count_packages(),
         boots: boot_count(),
         user_scripts: count_scripts(&paths.home.join(".local/bin")),
         nvim_plugins: count_nvim_plugins(&paths.home.join(".config/nvim/lazy-lock.json")),
@@ -189,6 +192,16 @@ fn count_backups(dir: &Path) -> usize {
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().contains(".bak"))
         .count()
+}
+
+fn count_packages() -> Option<usize> {
+    let entries = std::fs::read_dir("/var/lib/pacman/local").ok()?;
+    Some(
+        entries
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .count(),
+    )
 }
 
 fn count_desktop_apps(paths: &Paths) -> usize {

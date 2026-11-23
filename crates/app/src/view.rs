@@ -6,6 +6,7 @@ use gpui::{
     MouseButton, Render, Rgba, Window,
 };
 
+use crate::export::{self, Format, ShareBundle};
 use crate::slides::Slide;
 use crate::theme::Palette;
 use your_omarchy_core::text::{hour_label, thousands};
@@ -20,6 +21,9 @@ pub struct Deck {
     focus: FocusHandle,
     badge: Option<String>,
     overview: bool,
+    studio: Option<ShareBundle>,
+    format: Format,
+    status: Option<String>,
 }
 
 impl Deck {
@@ -28,6 +32,7 @@ impl Deck {
         palette: Palette,
         start: usize,
         badge: Option<String>,
+        studio: Option<ShareBundle>,
         cx: &mut Context<Self>,
     ) -> Self {
         let index = start.min(slides.len().saturating_sub(1));
@@ -38,6 +43,9 @@ impl Deck {
             focus: cx.focus_handle(),
             badge,
             overview: false,
+            studio,
+            format: Format::Banner,
+            status: None,
         }
     }
 
@@ -50,6 +58,9 @@ impl Deck {
             focus: cx.focus_handle(),
             badge: None,
             overview: false,
+            studio: None,
+            format: Format::Banner,
+            status: None,
         }
     }
 
@@ -57,13 +68,16 @@ impl Deck {
         &mut self,
         slides: Vec<Slide>,
         badge: Option<String>,
+        studio: Option<ShareBundle>,
         start: usize,
         cx: &mut Context<Self>,
     ) {
         self.index = start.min(slides.len().saturating_sub(1));
         self.slides = slides;
         self.badge = badge;
+        self.studio = studio;
         self.overview = false;
+        self.status = None;
         cx.notify();
     }
 
@@ -74,6 +88,7 @@ impl Deck {
     fn next(&mut self, cx: &mut Context<Self>) {
         if self.index + 1 < self.slides.len() {
             self.index += 1;
+            self.status = None;
             cx.notify();
         }
     }
@@ -81,6 +96,7 @@ impl Deck {
     fn prev(&mut self, cx: &mut Context<Self>) {
         if self.index > 0 {
             self.index -= 1;
+            self.status = None;
             cx.notify();
         }
     }
@@ -115,6 +131,151 @@ impl Deck {
         self.overview = !self.overview;
         cx.notify();
     }
+
+    fn choose_format(&mut self, format: Format, cx: &mut Context<Self>) {
+        self.format = format;
+        self.status = None;
+        cx.notify();
+    }
+
+    fn copy_card(&mut self, cx: &mut Context<Self>) {
+        let Some(bundle) = self.studio.clone() else {
+            return;
+        };
+        self.status = Some(match export::copy(&bundle, self.format) {
+            Ok(message) => message,
+            Err(error) => format!("Copy failed: {error}"),
+        });
+        cx.notify();
+    }
+
+    fn save_card(&mut self, cx: &mut Context<Self>) {
+        let Some(bundle) = self.studio.clone() else {
+            return;
+        };
+        self.status = Some(match export::save(&bundle, self.format) {
+            Ok(path) => format!("Saved to {}", path.display()),
+            Err(error) => format!("Save failed: {error}"),
+        });
+        cx.notify();
+    }
+
+    fn save_every_card(&mut self, cx: &mut Context<Self>) {
+        let Some(bundle) = self.studio.clone() else {
+            return;
+        };
+        self.status = Some(match export::save_all(&bundle) {
+            Ok((dir, count)) => format!("Saved {count} cards to {}", dir.display()),
+            Err(error) => format!("Save failed: {error}"),
+        });
+        cx.notify();
+    }
+
+    /// Format picker, copy and save controls, shown only on the last slide.
+    fn studio_controls(
+        &self,
+        accent: Rgba,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut formats = div().flex().items_center().gap(px(7.));
+        for format in Format::ALL {
+            let active = self.format == format;
+            formats = formats.child(control_button(
+                format.label(),
+                active,
+                palette,
+                accent,
+                cx,
+                move |deck, cx| deck.choose_format(format, cx),
+            ));
+        }
+
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .child(control_button(
+                "Copy",
+                false,
+                palette,
+                accent,
+                cx,
+                |deck, cx| deck.copy_card(cx),
+            ))
+            .child(control_button(
+                "Save",
+                false,
+                palette,
+                accent,
+                cx,
+                |deck, cx| deck.save_card(cx),
+            ))
+            .child(control_button(
+                "Save all",
+                false,
+                palette,
+                accent,
+                cx,
+                |deck, cx| deck.save_every_card(cx),
+            ));
+
+        let status = self.status.clone().unwrap_or_else(|| {
+            format!("{} ready · wl-copy for the clipboard", self.format.label())
+        });
+
+        column(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .pt(px(16.))
+                    .w_full()
+                    .child(mono("SHARE", 11.0, palette.muted(), 0.06))
+                    .child(formats)
+                    .child(div().flex_grow())
+                    .child(actions),
+            )
+            .child(mono(&status, 11.0, palette.muted(), 0.0))
+            .into_any_element()
+    }
+}
+
+fn control_button(
+    label: &str,
+    active: bool,
+    palette: &Palette,
+    accent: Rgba,
+    cx: &mut Context<Deck>,
+    on_click: impl Fn(&mut Deck, &mut Context<Deck>) + 'static,
+) -> AnyElement {
+    div()
+        .px(px(13.))
+        .py(px(7.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(if active { accent } else { palette.surface() })
+        .bg(if active {
+            palette.surface()
+        } else {
+            palette.background()
+        })
+        .cursor_pointer()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |deck, _event, _window, cx| {
+                cx.stop_propagation();
+                on_click(deck, cx);
+            }),
+        )
+        .child(mono(
+            label,
+            11.0,
+            if active { accent } else { palette.muted() },
+            0.0,
+        ))
+        .into_any_element()
 }
 
 impl Render for Deck {
@@ -125,6 +286,7 @@ impl Render for Deck {
         let accent = palette.hue(index);
         let content_width = (f32::from(window.viewport_size().width) - 208.0).clamp(560.0, 1600.0);
         let overview = self.overview && total > 0;
+        let show_studio = self.studio.is_some() && total > 0 && index + 1 == total;
 
         let mut page = div()
             .relative()
@@ -151,20 +313,23 @@ impl Render for Deck {
             render_slide(&self.slides[index], &palette, index, content_width)
         };
 
+        let mut center = div().flex().flex_col().flex_grow().justify_center().child(
+            div()
+                .child(content)
+                .with_animation(
+                    gpui::ElementId::named_usize("slide", index),
+                    Animation::new(Duration::from_millis(380))
+                        .with_easing(gpui::ease_out_quint()),
+                    |element, delta| element.ml(px((1.0 - delta) * 90.0)),
+                )
+                .into_any_element(),
+        );
+        if show_studio {
+            center = center.child(self.studio_controls(accent, &palette, cx));
+        }
+
         page = page
-            .child(
-                div().flex().flex_col().flex_grow().justify_center().child(
-                    div()
-                        .child(content)
-                        .with_animation(
-                            gpui::ElementId::named_usize("slide", index),
-                            Animation::new(Duration::from_millis(380))
-                                .with_easing(gpui::ease_out_quint()),
-                            |element, delta| element.ml(px((1.0 - delta) * 90.0)),
-                        )
-                        .into_any_element(),
-                ),
-            )
+            .child(center)
             .child(footer(index, total, &palette, self.badge.as_deref()));
 
         let mut root = div()
@@ -555,16 +720,13 @@ fn render_slide(slide: &Slide, palette: &Palette, index: usize, width: f32) -> A
             second,
             second_count,
             aur,
+            caption,
         } => column(px(18.))
             .child(body("The day you moved in:", 26.0, soft))
             .child(counted(*count, 140.0, accent, index, |value| {
                 format!("{} packages", thousands(value))
             }))
-            .child(body(
-                &format!("{date}. Nothing since has come close."),
-                24.0,
-                soft,
-            ))
+            .child(body(&format!("{date}. {caption}"), 24.0, soft))
             .child(
                 row(px(820.))
                     .child(staged(
@@ -942,6 +1104,7 @@ fn render_slide(slide: &Slide, palette: &Palette, index: usize, width: f32) -> A
             latest,
             night,
             streak,
+            caption,
         } => {
             let stats = [
                 (format!("Busiest day · {busiest_date}"), busiest.clone()),
@@ -957,7 +1120,7 @@ fn render_slide(slide: &Slide, palette: &Palette, index: usize, width: f32) -> A
             column(px(20.))
                 .child(body("Tracked, hour by hour:", 26.0, soft))
                 .child(display(total, 150.0, accent))
-                .child(body("in front of the screen.", 26.0, soft))
+                .child(body(caption, 26.0, soft))
                 .child(row(px(820.)).child(list))
                 .into_any_element()
         }
@@ -990,7 +1153,11 @@ fn render_slide(slide: &Slide, palette: &Palette, index: usize, width: f32) -> A
                 .into_any_element()
         }
 
-        Slide::Terminal { rows, commands } => {
+        Slide::Terminal {
+            rows,
+            commands,
+            caption,
+        } => {
             let mut list = column(px(12.));
             for (order, (command, count)) in rows.iter().enumerate() {
                 list = list.child(staged(
@@ -1007,11 +1174,7 @@ fn render_slide(slide: &Slide, palette: &Palette, index: usize, width: f32) -> A
                     index,
                     |value| format!("{} commands", thousands(value)),
                 ))
-                .child(body(
-                    "The ones you reached for without thinking.",
-                    24.0,
-                    soft,
-                ))
+                .child(body(caption, 24.0, soft))
                 .child(list)
                 .into_any_element()
         }
@@ -1125,6 +1288,58 @@ fn render_slide(slide: &Slide, palette: &Palette, index: usize, width: f32) -> A
                 ))
                 .child(div().pt(px(8.)).child(timeline))
                 .child(mono(span, 12.0, soft, 0.0))
+                .into_any_element()
+        }
+
+        Slide::Archetype {
+            title,
+            badge,
+            tagline,
+            criteria,
+            quote,
+        } => {
+            let mut bullets = column(px(12.));
+            for (order, line) in criteria.iter().enumerate() {
+                bullets = bullets.child(staged(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(16.))
+                        .child(mono(&format!("0{}", order + 1), 14.0, accent, 0.0))
+                        .child(body(line, 23.0, palette.foreground()))
+                        .into_any_element(),
+                    index,
+                    order,
+                ));
+            }
+            column(px(18.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(14.))
+                        .child(
+                            div()
+                                .px(px(13.))
+                                .py(px(6.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(accent)
+                                .child(mono(badge, 12.0, accent, 0.06)),
+                        )
+                        .child(mono("PERSONALITY READOUT", 12.0, soft, 0.08)),
+                )
+                .child(display(title, 104.0, accent))
+                .child(body(tagline, 28.0, soft))
+                .child(div().pt(px(10.)).child(row(px(920.)).child(bullets)))
+                .child(
+                    div()
+                        .pt(px(18.))
+                        .pl(px(20.))
+                        .border_l_1()
+                        .border_color(accent)
+                        .child(display(&format!("“{quote}”"), 30.0, palette.foreground())),
+                )
                 .into_any_element()
         }
 

@@ -10,8 +10,9 @@ use gpui::{
 };
 
 use your_omarchy_core::store::{load_config, save_config, Config, Store};
-use your_omarchy_core::{backfill, plugins, screentime, Paths, Wrapped};
+use your_omarchy_core::{backfill, plugins, screentime, summary, Paths, Wrapped};
 
+use crate::export;
 use crate::slides;
 use crate::theme::Palette;
 use crate::view::{self, Deck};
@@ -164,24 +165,32 @@ impl Onboarding {
     fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>, target: Target) {
         let _ = Store::discover().set_onboarded(true);
 
-        let (slides, badge) = match target {
+        let (slides, badge, studio) = match target {
             Target::Period => {
                 let period = slides::best_period(&self.paths);
+                let store = Store::at(self.paths.your_omarchy_state());
+                let summary = summary::load(&store, period);
                 (
                     slides::build_period(&self.paths, period, &slides::user_name()),
                     slides::period_badge(&self.paths, period),
+                    Some(export::bundle_period(&summary, &self.palette)),
                 )
             }
             Target::Year => {
                 let wrapped = Wrapped::load(&self.paths);
-                (slides::build(&wrapped, &self.paths), None)
+                (
+                    slides::build(&wrapped, &self.paths),
+                    None,
+                    Some(export::bundle_year(&wrapped, &self.palette)),
+                )
             }
         };
 
         let palette = self.palette.clone();
         cx.defer_in(window, move |_this, window, cx| {
-            let deck =
-                window.replace_root(cx, |_window, cx| Deck::new(slides, palette, 0, badge, cx));
+            let deck = window.replace_root(cx, |_window, cx| {
+                Deck::new(slides, palette, 0, badge, studio, cx)
+            });
             let focus = deck.read(cx).focus_handle();
             window.focus(&focus);
         });
