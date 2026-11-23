@@ -51,7 +51,11 @@ fn main() {
         .unwrap_or(0);
 
     if command == Some("recap") {
-        let kind = args.get(2).map(String::as_str).unwrap_or("year");
+        let kind = args
+            .get(2)
+            .map(String::as_str)
+            .unwrap_or("year")
+            .to_string();
         let value = args
             .iter()
             .position(|arg| arg == "--period")
@@ -63,8 +67,8 @@ fn main() {
                 .get(index + 1)
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| std::path::PathBuf::from("your-omarchy"));
-            let result = match kind {
-                "week" | "month" => match cli::parse_period(kind, value) {
+            let result = match kind.as_str() {
+                "week" | "month" => match cli::parse_period(&kind, value) {
                     Ok(period) => {
                         let store = Store::discover();
                         let summary = summary::load(&store, period);
@@ -88,33 +92,38 @@ fn main() {
             return;
         }
 
-        let (slides, badge) = match kind {
-            "week" | "month" => match cli::parse_period(kind, value) {
-                Ok(period) => (
-                    slides::build_period(&paths, period, &slides::user_name()),
-                    slides::period_badge(&paths, period),
-                ),
+        // Fail on a bad period before a window opens; collect off the UI thread.
+        let period = match kind.as_str() {
+            "week" | "month" => match cli::parse_period(&kind, value) {
+                Ok(period) => Some(period),
                 Err(error) => {
                     eprintln!("{error}");
                     std::process::exit(2);
                 }
             },
-            "year" => {
-                let wrapped = Wrapped::load(&paths);
-                (slides::build(&wrapped, &paths), None)
-            }
+            "year" => None,
             other => {
                 eprintln!("unknown period `{other}`; use week, month or year");
                 std::process::exit(2);
             }
         };
-        run_deck(slides, palette, start, badge, windowed);
+
+        let deck_paths = paths.clone();
+        run_deck(palette, start, windowed, move || match period {
+            Some(period) => (
+                slides::build_period(&deck_paths, period, &slides::user_name()),
+                slides::period_badge(&deck_paths, period),
+            ),
+            None => {
+                let wrapped = Wrapped::load(&deck_paths);
+                (slides::build(&wrapped, &deck_paths), None)
+            }
+        });
         return;
     }
 
-    let wrapped = Wrapped::load(&paths);
-
     if command == Some("doctor") {
+        let wrapped = Wrapped::load(&paths);
         let store = Store::discover();
         print!("{}", cli::doctor(&paths, &wrapped, &store));
         return;
@@ -125,6 +134,7 @@ fn main() {
             .get(index + 1)
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from("your-omarchy"));
+        let wrapped = Wrapped::load(&paths);
         match export::write(&wrapped, &palette, &out) {
             Ok(path) => println!("{}", path.display()),
             Err(error) => eprintln!("export failed: {error}"),
@@ -132,16 +142,20 @@ fn main() {
         return;
     }
 
-    let slides = slides::build(&wrapped, &paths);
-    run_deck(slides, palette, start, None, windowed);
+    let deck_paths = paths.clone();
+    run_deck(palette, start, windowed, move || {
+        let wrapped = Wrapped::load(&deck_paths);
+        (slides::build(&wrapped, &deck_paths), None)
+    });
 }
 
+/// Open the window immediately, then collect and swap in the slides. The
+/// collectors can take a second or two on a real machine; the frame should not.
 fn run_deck(
-    slides: Vec<Slide>,
     palette: theme::Palette,
     start: usize,
-    badge: Option<String>,
     windowed: bool,
+    load: impl FnOnce() -> (Vec<Slide>, Option<String>) + Send + 'static,
 ) {
     Application::new().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
@@ -163,8 +177,7 @@ fn run_deck(
                 {
                     let palette = palette.clone();
                     move |window, cx| {
-                        let deck =
-                            cx.new(|cx| view::Deck::new(slides, palette.clone(), start, badge, cx));
+                        let deck = cx.new(|cx| view::Deck::loading(palette, cx));
                         let focus = deck.read(cx).focus_handle();
                         window.focus(&focus);
                         deck
@@ -172,9 +185,18 @@ fn run_deck(
                 },
             )
             .expect("open window");
-        let _ = deck;
 
         cx.activate(true);
+
+        let worker = cx.background_executor().spawn(async move { load() });
+        cx.spawn(async move |cx| {
+            let (slides, badge) = worker.await;
+            deck.update(cx, |deck, _window, cx| {
+                deck.set_slides(slides, badge, start, cx)
+            })
+            .ok();
+        })
+        .detach();
     });
 }
 

@@ -1,7 +1,9 @@
 //! Window classes ("zen", "com.t3tools.t3code") to the PNG an app actually ships.
 //! PNG only: GPUI can load raster images straight off disk without an asset source.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::paths::Paths;
 
@@ -13,16 +15,60 @@ pub struct Icon {
     pub name: String,
 }
 
+/// Resolving a deck's worth of apps used to reread every `.desktop` file once
+/// per class. Keep one index per HOME for the life of the process, plus the
+/// answers already found, so the second slide costs nothing.
 pub fn resolve(paths: &Paths, class: &str) -> Option<Icon> {
     let wanted = class.to_lowercase();
-    let entry = desktop_entries(paths).into_iter().find(|entry| {
-        entry.wmclass.to_lowercase() == wanted || entry.stem.to_lowercase() == wanted
-    })?;
+    let mut cache = cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-    Some(Icon {
-        path: icon_path(paths, &entry.icon)?,
-        name: entry.name,
-    })
+    let key = (paths.home.clone(), wanted.clone());
+    if let Some(cached) = cache.resolved.get(&key) {
+        return cached.clone();
+    }
+
+    let index = cache
+        .indexes
+        .entry(paths.home.clone())
+        .or_insert_with(|| Arc::new(index_entries(paths)))
+        .clone();
+
+    let icon = index.find(&wanted).and_then(|entry| {
+        icon_path(paths, &entry.icon).map(|path| Icon {
+            path,
+            name: entry.name.clone(),
+        })
+    });
+    cache.resolved.insert(key, icon.clone());
+    icon
+}
+
+#[derive(Default)]
+struct Cache {
+    indexes: HashMap<PathBuf, Arc<Index>>,
+    resolved: HashMap<(PathBuf, String), Option<Icon>>,
+}
+
+fn cache() -> &'static Mutex<Cache> {
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Cache::default()))
+}
+
+#[derive(Default)]
+struct Index {
+    entries: Vec<Entry>,
+    /// Both the file stem and `StartupWMClass`, lower-cased, point at the entry.
+    lookup: HashMap<String, usize>,
+}
+
+impl Index {
+    fn find(&self, wanted: &str) -> Option<&Entry> {
+        self.lookup
+            .get(wanted)
+            .map(|&position| &self.entries[position])
+    }
 }
 
 struct Entry {
@@ -30,6 +76,22 @@ struct Entry {
     wmclass: String,
     icon: String,
     name: String,
+}
+
+fn index_entries(paths: &Paths) -> Index {
+    let mut index = Index::default();
+    for entry in desktop_entries(paths) {
+        let position = index.entries.len();
+        for key in [entry.wmclass.to_lowercase(), entry.stem.to_lowercase()] {
+            if !key.is_empty() {
+                // Local files are scanned first, so they keep the slot, just
+                // like the old first-match `find` did.
+                index.lookup.entry(key).or_insert(position);
+            }
+        }
+        index.entries.push(entry);
+    }
+    index
 }
 
 fn desktop_entries(paths: &Paths) -> Vec<Entry> {
@@ -128,9 +190,8 @@ fn icon_path(paths: &Paths, icon: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn finds_an_icon_named_in_a_desktop_file() {
-        let home = std::env::temp_dir().join(format!("wrapped-icons-{}", std::process::id()));
+    fn fixture(tag: &str) -> Paths {
+        let home = std::env::temp_dir().join(format!("wrapped-icons-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let paths = Paths::at(&home);
 
@@ -146,10 +207,30 @@ mod tests {
         std::fs::create_dir_all(&icons).unwrap();
         std::fs::write(icons.join("zen-browser.png"), b"not really a png").unwrap();
 
+        paths
+    }
+
+    #[test]
+    fn finds_an_icon_named_in_a_desktop_file() {
+        let paths = fixture("find");
         let found = resolve(&paths, "zen").unwrap();
         assert!(found.path.ends_with("128x128/apps/zen-browser.png"));
         assert_eq!(found.name, "Zen");
         assert!(resolve(&paths, "unknown-app").is_none());
-        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&paths.home);
+    }
+
+    #[test]
+    fn remembers_answers_instead_of_rereading_desktop_files() {
+        let paths = fixture("cached");
+        let first = resolve(&paths, "zen").unwrap();
+
+        // If the second call went back to disk, this would now miss.
+        std::fs::remove_file(paths.home.join(".local/share/applications/zen.desktop")).unwrap();
+        let second = resolve(&paths, "zen").unwrap();
+
+        assert_eq!(first.path, second.path);
+        assert_eq!(first.name, second.name);
+        let _ = std::fs::remove_dir_all(&paths.home);
     }
 }

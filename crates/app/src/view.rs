@@ -19,6 +19,7 @@ pub struct Deck {
     palette: Palette,
     focus: FocusHandle,
     badge: Option<String>,
+    overview: bool,
 }
 
 impl Deck {
@@ -36,7 +37,34 @@ impl Deck {
             palette,
             focus: cx.focus_handle(),
             badge,
+            overview: false,
         }
+    }
+
+    /// Opens the window before the collectors finish, then fills in the deck.
+    pub fn loading(palette: Palette, cx: &mut Context<Self>) -> Self {
+        Self {
+            slides: Vec::new(),
+            index: 0,
+            palette,
+            focus: cx.focus_handle(),
+            badge: None,
+            overview: false,
+        }
+    }
+
+    pub fn set_slides(
+        &mut self,
+        slides: Vec<Slide>,
+        badge: Option<String>,
+        start: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.index = start.min(slides.len().saturating_sub(1));
+        self.slides = slides;
+        self.badge = badge;
+        self.overview = false;
+        cx.notify();
     }
 
     pub fn focus_handle(&self) -> FocusHandle {
@@ -56,17 +84,90 @@ impl Deck {
             cx.notify();
         }
     }
+
+    fn first(&mut self, cx: &mut Context<Self>) {
+        if self.index != 0 {
+            self.index = 0;
+            cx.notify();
+        }
+    }
+
+    fn last(&mut self, cx: &mut Context<Self>) {
+        let last = self.slides.len().saturating_sub(1);
+        if !self.slides.is_empty() && self.index != last {
+            self.index = last;
+            cx.notify();
+        }
+    }
+
+    fn jump_to(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.slides.len() {
+            self.index = index;
+            self.overview = false;
+            cx.notify();
+        }
+    }
+
+    fn toggle_overview(&mut self, cx: &mut Context<Self>) {
+        if self.slides.is_empty() {
+            return;
+        }
+        self.overview = !self.overview;
+        cx.notify();
+    }
 }
 
 impl Render for Deck {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette.clone();
-        let accent = palette.hue(self.index);
         let total = self.slides.len();
-        let index = self.index;
-        let content = render_slide(&self.slides[index], &palette, index);
+        let index = self.index.min(total.saturating_sub(1));
+        let accent = palette.hue(index);
+        let content_width = (f32::from(window.viewport_size().width) - 208.0).clamp(560.0, 1600.0);
+        let overview = self.overview && total > 0;
 
-        div()
+        let mut page = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .px(px(104.))
+            .pt(px(76.))
+            .pb(px(56.));
+
+        if total > 0 {
+            page = page.child(watermark(index + 1, &palette)).child(header(
+                &self.slides[index],
+                index,
+                total,
+                accent,
+                &palette,
+            ));
+        }
+
+        let content = if total == 0 {
+            loading_panel(&palette)
+        } else {
+            render_slide(&self.slides[index], &palette, index, content_width)
+        };
+
+        page = page
+            .child(
+                div().flex().flex_col().flex_grow().justify_center().child(
+                    div()
+                        .child(content)
+                        .with_animation(
+                            gpui::ElementId::named_usize("slide", index),
+                            Animation::new(Duration::from_millis(380))
+                                .with_easing(gpui::ease_out_quint()),
+                            |element, delta| element.ml(px((1.0 - delta) * 90.0)),
+                        )
+                        .into_any_element(),
+                ),
+            )
+            .child(footer(index, total, &palette, self.badge.as_deref()));
+
+        let mut root = div()
             .id("deck")
             .relative()
             .size_full()
@@ -76,9 +177,20 @@ impl Render for Deck {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|deck, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
-                    "right" | "space" | "down" | "pagedown" => deck.next(cx),
-                    "left" | "up" | "pageup" => deck.prev(cx),
-                    "escape" | "q" => window.remove_window(),
+                    "right" | "space" | "down" | "pagedown" | "l" | "j" => deck.next(cx),
+                    "left" | "up" | "pageup" | "h" | "k" => deck.prev(cx),
+                    "home" => deck.first(cx),
+                    "end" => deck.last(cx),
+                    "tab" => deck.toggle_overview(cx),
+                    "escape" => {
+                        if deck.overview {
+                            deck.overview = false;
+                            cx.notify();
+                        } else {
+                            window.remove_window();
+                        }
+                    }
+                    "q" => window.remove_window(),
                     _ => {}
                 }
             }))
@@ -86,32 +198,104 @@ impl Render for Deck {
                 MouseButton::Left,
                 cx.listener(|deck, _event, _window, cx| deck.next(cx)),
             )
-            .child(
+            .child(page);
+
+        if overview {
+            root = root.child(self.overview_panel(&palette, cx));
+        }
+
+        root
+    }
+}
+
+impl Deck {
+    /// A full-window contact sheet: every slide in one glance, one click away.
+    fn overview_panel(&self, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let mut grid = div().flex().flex_wrap().gap(px(14.)).max_w(px(1080.));
+
+        for (position, slide) in self.slides.iter().enumerate() {
+            let active = position == self.index;
+            let accent = if active {
+                palette.accent()
+            } else {
+                palette.muted()
+            };
+            let background = if active {
+                palette.accent_alpha(0.18)
+            } else {
+                palette.surface()
+            };
+            grid = grid.child(
                 div()
-                    .relative()
+                    .w(px(196.))
+                    .h(px(104.))
+                    .p(px(14.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(if active {
+                        palette.accent()
+                    } else {
+                        palette.surface()
+                    })
+                    .bg(background)
                     .flex()
                     .flex_col()
-                    .size_full()
-                    .px(px(104.))
-                    .pt(px(76.))
-                    .pb(px(56.))
-                    .child(watermark(index + 1, &palette))
-                    .child(header(&self.slides[index], index, total, accent, &palette))
-                    .child(
-                        div().flex().flex_col().flex_grow().justify_center().child(
-                            div()
-                                .child(content)
-                                .with_animation(
-                                    gpui::ElementId::named_usize("slide", index),
-                                    Animation::new(Duration::from_millis(380))
-                                        .with_easing(gpui::ease_out_quint()),
-                                    |element, delta| element.ml(px((1.0 - delta) * 90.0)),
-                                )
-                                .into_any_element(),
-                        ),
+                    .justify_between()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |deck, _event, _window, cx| {
+                            deck.jump_to(position, cx);
+                            cx.stop_propagation();
+                        }),
                     )
-                    .child(footer(index, total, &palette, self.badge.as_deref())),
+                    .child(mono(&format!("{:02}", position + 1), 12.0, accent, 0.0))
+                    .child(display(slide.kicker(), 16.0, palette.foreground())),
+            );
+        }
+
+        div()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .w_full()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap(px(28.))
+            .px(px(104.))
+            .pt(px(76.))
+            .pb(px(56.))
+            .bg(palette.background())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_deck, _event, _window, cx| cx.stop_propagation()),
             )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .w_full()
+                    .pb(px(20.))
+                    .border_b_1()
+                    .border_color(palette.surface())
+                    .child(mono("OVERVIEW", 14.0, palette.accent(), 0.09))
+                    .child(mono(
+                        &format!("{} slides · tab or esc to close", self.slides.len()),
+                        13.0,
+                        palette.muted(),
+                        0.02,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_grow()
+                    .justify_center()
+                    .child(grid),
+            )
+            .into_any_element()
     }
 }
 
@@ -148,10 +332,12 @@ fn header(
 }
 
 fn footer(index: usize, total: usize, palette: &Palette, badge: Option<&str>) -> AnyElement {
-    let hint = if index + 1 == total {
-        "esc closes"
+    let hint = if total == 0 {
+        "reading your last year…"
+    } else if index + 1 == total {
+        "esc closes · tab for overview"
     } else {
-        "click or → for the next one"
+        "click or → · tab for overview"
     };
 
     let mut left = div().flex().items_center().gap(px(18.));
@@ -179,23 +365,82 @@ fn footer(index: usize, total: usize, palette: &Palette, badge: Option<&str>) ->
         .w_full()
         .pt(px(24.))
         .child(left.child(mono(hint, 13.0, palette.muted(), 0.1)))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .children((0..total.min(16)).map(|dot| {
-                    div()
-                        .w(px(if dot == index { 22. } else { 8. }))
-                        .h(px(3.))
-                        .rounded_full()
-                        .bg(if dot == index {
-                            palette.accent()
-                        } else {
-                            palette.surface()
-                        })
-                })),
-        )
+        .child(pagination(index, total, palette))
+        .into_any_element()
+}
+
+/// Every slide stays reachable: short decks show every dot, long ones keep the
+/// first, last and a window around the current slide with gaps in between.
+const MAX_DOTS: usize = 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DotSlot {
+    Dot(usize),
+    Gap,
+}
+
+fn dot_slots(index: usize, total: usize, max: usize) -> Vec<DotSlot> {
+    if total <= max {
+        return (0..total).map(DotSlot::Dot).collect();
+    }
+
+    let span = max.saturating_sub(4).max(1);
+    let mut start = index.saturating_sub(span / 2);
+    start = start.min(total.saturating_sub(span + 1));
+    start = start.max(1);
+    if start == 2 {
+        start = 1;
+    }
+    let mut end = (start + span).min(total.saturating_sub(1));
+    if end + 2 == total {
+        end += 1;
+    }
+
+    let mut slots = vec![DotSlot::Dot(0)];
+    if start > 1 {
+        slots.push(DotSlot::Gap);
+    }
+    slots.extend((start..end).map(DotSlot::Dot));
+    if end < total - 1 {
+        slots.push(DotSlot::Gap);
+    }
+    slots.push(DotSlot::Dot(total - 1));
+    slots
+}
+
+fn pagination(index: usize, total: usize, palette: &Palette) -> AnyElement {
+    if total <= 1 {
+        return div().into_any_element();
+    }
+
+    let mut bar = div().flex().items_center().gap(px(6.));
+    for slot in dot_slots(index, total, MAX_DOTS) {
+        bar = bar.child(match slot {
+            DotSlot::Dot(dot) => div()
+                .w(px(if dot == index { 22. } else { 8. }))
+                .h(px(3.))
+                .rounded_full()
+                .bg(if dot == index {
+                    palette.accent()
+                } else {
+                    palette.surface()
+                })
+                .into_any_element(),
+            DotSlot::Gap => mono("···", 10.0, palette.muted(), 0.0),
+        });
+    }
+    bar.into_any_element()
+}
+
+fn loading_panel(palette: &Palette) -> AnyElement {
+    column(px(18.))
+        .child(mono("READING YOUR YEAR", 13.0, palette.accent(), 0.09))
+        .child(display("One moment.", 96.0, palette.foreground()))
+        .child(body(
+            "Gathering what your machine already remembers. The window is already yours.",
+            24.0,
+            palette.muted(),
+        ))
         .into_any_element()
 }
 
@@ -215,7 +460,7 @@ fn watermark(number: usize, palette: &Palette) -> AnyElement {
         .into_any_element()
 }
 
-fn render_slide(slide: &Slide, palette: &Palette, index: usize) -> AnyElement {
+fn render_slide(slide: &Slide, palette: &Palette, index: usize, width: f32) -> AnyElement {
     let accent = palette.hue(index);
     let soft = palette.muted();
 
@@ -821,9 +1066,11 @@ fn render_slide(slide: &Slide, palette: &Palette, index: usize) -> AnyElement {
             .into_any_element(),
 
         Slide::Spine { events, span } => {
-            let width = 1240.0;
+            // Fit the year line to the window instead of assuming a 1240px canvas.
+            let width = width.clamp(640.0, 1080.0);
             let middle = 150.0;
             let count = events.len().max(1);
+            let label_width = (width / count as f32 * 0.86).clamp(96.0, 172.0);
             let mut timeline = div().relative().w(px(width)).h(px(300.)).child(
                 div()
                     .absolute()
@@ -843,7 +1090,7 @@ fn render_slide(slide: &Slide, palette: &Palette, index: usize) -> AnyElement {
                     .child(
                         div()
                             .absolute()
-                            .left(px(x - 4.))
+                            .left(px((x - 4.).clamp(0., width - 9.)))
                             .top(px(middle - 4.))
                             .w(px(9.))
                             .h(px(9.))
@@ -853,8 +1100,8 @@ fn render_slide(slide: &Slide, palette: &Palette, index: usize) -> AnyElement {
                     .child({
                         let mut label = div()
                             .absolute()
-                            .left(px((x - 82.).max(0.)))
-                            .w(px(164.))
+                            .left(px((x - label_width / 2.).clamp(0., width - label_width)))
+                            .w(px(label_width))
                             .flex()
                             .flex_col()
                             .gap(px(4.))
@@ -1199,5 +1446,37 @@ mod tests {
         assert_eq!(parse_span("2h 18m"), Some(8_280));
         assert_eq!(parse_span("45m"), Some(2_700));
         assert_eq!(parse_span(""), Some(0));
+    }
+
+    #[test]
+    fn small_decks_show_every_dot() {
+        let slots = dot_slots(9, 19, MAX_DOTS);
+        assert_eq!(slots.len(), 19);
+        assert!(slots.iter().all(|slot| matches!(slot, DotSlot::Dot(_))));
+    }
+
+    #[test]
+    fn long_decks_never_lose_the_current_slide() {
+        for total in [21, 24, 40, 100] {
+            for index in 0..total {
+                let slots = dot_slots(index, total, MAX_DOTS);
+                let dots = slots
+                    .iter()
+                    .filter_map(|slot| match slot {
+                        DotSlot::Dot(dot) => Some(*dot),
+                        DotSlot::Gap => None,
+                    })
+                    .collect::<Vec<_>>();
+
+                assert!(
+                    dots.len() <= MAX_DOTS,
+                    "{index}/{total} grew to {}",
+                    dots.len()
+                );
+                assert!(dots.contains(&index), "{index}/{total} lost the active dot");
+                assert_eq!(dots.first(), Some(&0));
+                assert_eq!(dots.last(), Some(&(total - 1)));
+            }
+        }
     }
 }

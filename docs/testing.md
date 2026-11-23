@@ -78,12 +78,14 @@ Check in each deck:
 
 | Action | Expected |
 | --- | --- |
-| `→`, space, click | next slide, push-in animation, numbers count up |
-| `←` | previous slide |
-| `esc` | window closes |
-| footer dots | current slide is a long pill |
+| `→`, space, `j`, `l`, click | next slide, push-in animation, numbers count up |
+| `←`, `k`, `h` | previous slide |
+| `home` / `end` | jump to the cover / finale |
+| `tab` | toggle the overview grid; click a tile to jump, `tab`/`esc` closes it |
+| `esc` | window closes (or leaves the overview first) |
+| footer dots | current slide is a long pill; decks longer than 20 keep first, last and current visible |
 | footer badge (week/month) | `N of M days measured` with an accent dot |
-| last slide | `esc closes` hint |
+| last slide | `esc closes · tab for overview` hint |
 
 Empty and edge periods:
 
