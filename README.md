@@ -1,5 +1,240 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+# Your Omarchy
 
-# Omarchy Wrapped
+**Weekly, monthly and yearly recaps for an Omarchy install.** Local-only, in Rust and
+[GPUI](https://gpui.rs), coloured by the theme you are running right now.
 
-Created in [T3 Code](https://t3.codes).
+[![license](https://img.shields.io/badge/license-MIT-7d82d9)](#license)
+[![rust](https://img.shields.io/badge/built%20with-Rust-fgcead)](#development)
+[![platform](https://img.shields.io/badge/platform-Linux%20%C2%B7%20Hyprland-a3bfd1)](#requirements)
+
+![The week deck](docs/week.png)
+
+A week is short and comparative. A month adds packages and plugins. The year is the full
+**Omarchy Wrapped**: the day you wiped the disk, the 795-package day, the plugins you wrote, the
+heatmap of every hour, and a share card you can post.
+
+## Install
+
+### From a release (no toolchain)
+
+Download the latest `your-omarchy-*-x86_64-linux.tar.gz` from
+[Releases](https://github.com/prathamesh913/your-omarchy/releases), then:
+
+```sh
+tar xzf your-omarchy-*-x86_64-linux.tar.gz
+cd your-omarchy-*
+./install.sh
+```
+
+Or with the GitHub CLI:
+
+```sh
+gh release download --repo prathamesh913/your-omarchy --pattern '*x86_64-linux.tar.gz'
+```
+
+Both binaries, the user units, the launcher entry and the icon land in `~/.local`. No Rust, no
+root, no AUR.
+
+### From source
+
+```sh
+git clone https://github.com/prathamesh913/your-omarchy
+cd your-omarchy
+./install.sh
+```
+
+Needs `cargo` and the usual GPUI build dependencies (`libwayland-dev`, `libxkbcommon-dev`,
+`libvulkan-dev`, `libfontconfig1-dev`).
+
+### What `install.sh` does
+
+- installs `your-omarchy` and `your-omarchy-track` into `~/.local/bin`
+- installs the systemd user units for the tracker and the weekly reminder
+- adds **Your Omarchy** to your app launcher, with its own icon
+- writes `~/.config/your-omarchy/config.toml` if missing
+- rebuilds history into daily files
+
+It deliberately **does not start the tracker**. That happens in setup, after you consent.
+
+## First run
+
+![Setup](docs/setup.png)
+
+Four steps:
+
+1. **What this is** — a source audit for this machine: Omarchy version, pacman log, repos, screen
+   time, plugins, days recorded.
+2. **Consent** — focus tracking, window titles (**off** by default: titles leak URLs and file
+   names), and a Monday reminder. Accepting starts `your-omarchy-track`; declining leaves it off.
+3. **History** — folds pacman, git, screen-time buckets and plugin dates into daily files, tagged
+   as *backfilled*.
+4. **Ready** — opens whichever period has the most to say.
+
+`your-omarchy setup` runs it again. `esc` skips it and enables nothing.
+
+## The decks
+
+| | |
+| --- | --- |
+| ![Yearly](docs/cover.png) | ![Month](docs/month.png) |
+
+```sh
+your-omarchy                          # yearly Wrapped, fullscreen
+your-omarchy recap week               # this week
+your-omarchy recap month              # this month
+your-omarchy recap year               # same as the default deck
+your-omarchy recap week --period 2026-11-16
+your-omarchy recap month --period 2026-10
+```
+
+`←` `→` or space to move, click to advance, `esc` closes. Numbers count up; rows arrive one after
+another. Every store-backed deck carries a footer badge — `1 of 7 days measured` — so a
+backfilled guess never looks measured.
+
+### Share cards
+
+```sh
+your-omarchy --export ~/wrapped-2026
+your-omarchy recap week --export ~/week
+your-omarchy recap month --export ~/month --period 2026-10
+```
+
+1080×1350. Writes an SVG, then a PNG when `rsvg-convert` is available.
+
+<p align="center">
+  <img src="docs/card.png" width="45%" alt="Yearly share card">
+  <img src="docs/week-card.png" width="45%" alt="Weekly share card">
+</p>
+
+## What it reads
+
+Everything is local. No network calls, nothing uploaded, no account.
+
+| Data | Source |
+| --- | --- |
+| Install date, first app, packages, upgrades, biggest install day | `/var/log/pacman.log` |
+| Oldest plugin, plugins you wrote | `~/.config/omarchy/plugins/*/manifest.json` |
+| Screen-time heatmap | `~/.local/state/screentime.json` (omasot plugin) |
+| Focus time per app | `your-omarchy-track` → `~/.local/state/your-omarchy/` |
+| Commits, languages, repos | `~/Projects/*/.git`, filtered by your `git user.name` |
+| Terminal habits | `~/.bash_history` |
+| Keybinds, theme, toolkit | `~/.config/hypr/`, `~/.config/omarchy/`, `lazy-lock.json`, `fc-list` |
+| Clipboard history | `~/.local/state/omarchy/clipboard-history.json` |
+| AI co-pilots | `~/.local/state/omarchy/agents/usage/*.json` |
+
+A full audit, including which numbers are lower bounds, is in
+[docs/data-sources.md](docs/data-sources.md).
+
+## How it works
+
+A yearly recap is easy: read the files that still exist. A weekly recap next month is not,
+because screen time and agent usage only keep ~30 days. So Your Omarchy keeps its own store:
+
+```
+~/.local/state/your-omarchy/
+  meta.json               schema and creation date
+  events.jsonl            raw focus intervals, pruned after 90 days
+  daily/2026-11-22.json   per-day rollup, kept forever (~3 KB/day)
+```
+
+Every field records how it got there:
+
+```json
+"sources": { "focus": "measured", "installs": "backfilled" }
+```
+
+Backfill never overwrites a measurement (`Day::fill_from` only fills empty fields), so
+`your-omarchy backfill` is safe to re-run.
+
+Focus comes from Hyprland's `.socket2.sock` events, not polling, so intervals are exact to the
+second. Idle and lock come from `loginctl`.
+
+## CLI
+
+```
+your-omarchy [--windowed] [--slide N]
+your-omarchy recap week|month|year [--period DATE] [--export PATH]
+your-omarchy setup
+your-omarchy doctor
+your-omarchy backfill
+your-omarchy notify
+your-omarchy --export PATH
+```
+
+`doctor` is the honest one:
+
+```sh
+your-omarchy doctor
+```
+
+```
+Omarchy               4.5.0-3
+Hyprland socket       ok
+Tracker service       active
+Store                 ~/.local/state/your-omarchy · 80 days
+Coverage              45 days measured, 35 backfilled
+
+Sources
+  pacman            1558 installs, 1807 upgrades
+  git               25 repos, 700 authored commits
+```
+
+## Configuration
+
+`~/.config/your-omarchy/config.toml`:
+
+```toml
+# Window titles can contain URLs and file names, so they are off by default.
+store_titles = false
+# Monday morning nudge when last week's recap is ready.
+weekly_notice = true
+# Raw events are pruned after this many days; daily rollups are kept forever.
+retention_days = 90
+```
+
+## Requirements
+
+- Omarchy on Hyprland for focus time. Without Hyprland, pacman, git, clipboard and agent data
+  still work.
+- Optional: `git`, `fc-list`, `rsvg-convert` (PNG cards), `notify-send` (reminders).
+
+## Development
+
+```sh
+cargo test        # 40 tests: parsers, store, periods, summaries, cards
+cargo fmt --all
+scripts/package-release.sh 0.1.0   # builds the release tarball
+```
+
+Screenshots use a synthetic home so no real data leaks:
+
+```sh
+python3 scripts/demo-env.py /tmp/your-omarchy-demo
+HOME=/tmp/your-omarchy-demo USER=demo ./target/release/your-omarchy recap week --period 2026-11-16
+```
+
+A manual QA script for every surface is in [docs/testing.md](docs/testing.md).
+
+## Publishing a release
+
+1. Bump `version` in the root `Cargo.toml` under `[workspace.package]`.
+2. `git tag v0.1.0 && git push origin v0.1.0` — CI builds the tarball and attaches it to the
+   release with notes generated from commits.
+3. Upload `docs/social-preview.png` in the repository settings for link previews.
+
+Local dry run: `./scripts/package-release.sh 0.1.0`.
+
+## Uninstall
+
+```sh
+rm -f ~/.local/bin/your-omarchy ~/.local/bin/your-omarchy-track
+rm -f ~/.config/systemd/user/your-omarchy-*.service ~/.config/systemd/user/your-omarchy-weekly.timer
+rm -f ~/.local/share/applications/your-omarchy.desktop
+rm -rf ~/.local/state/your-omarchy ~/.config/your-omarchy
+systemctl --user disable --now your-omarchy-track your-omarchy-weekly.timer
+systemctl --user daemon-reload
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

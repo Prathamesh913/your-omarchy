@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Installs prebuilt binaries from a GitHub release tarball. No Rust toolchain.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+
+install -Dm755 "$here/your-omarchy" "$HOME/.local/bin/your-omarchy"
+install -Dm755 "$here/your-omarchy-track" "$HOME/.local/bin/your-omarchy-track"
+
+for unit in your-omarchy-track.service your-omarchy-weekly.service your-omarchy-weekly.timer; do
+  install -Dm644 "$here/$unit" "$HOME/.config/systemd/user/$unit"
+done
+
+install -Dm644 "$here/your-omarchy.desktop" "$HOME/.local/share/applications/your-omarchy.desktop"
+install -Dm644 "$here/icon.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/your-omarchy.svg"
+
+systemctl --user daemon-reload || true
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database "$HOME/.local/share/applications" || true
+fi
+
+echo
+echo "installed to ~/.local/bin"
+echo "run 'your-omarchy' from your launcher or a terminal."
+echo "the first launch asks before starting the tracker."

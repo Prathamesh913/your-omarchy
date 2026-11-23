@@ -1,0 +1,895 @@
+use std::collections::BTreeSet;
+
+use chrono::{Datelike, Local, NaiveDate};
+use your_omarchy_core::period::Period;
+use your_omarchy_core::store::Store;
+use your_omarchy_core::summary::{self, delta};
+use your_omarchy_core::text::{
+    full_date, hour_label, month_day, span_minutes, span_seconds, thousands,
+};
+use your_omarchy_core::Wrapped;
+
+/// Below this the "most used apps" slide would be a rounding error.
+const MIN_TRACKED_MINUTES: u32 = 5;
+
+pub enum Slide {
+    Cover {
+        hostname: String,
+        days: String,
+        year: i32,
+    },
+    DayZero {
+        date: String,
+        time: String,
+        days: String,
+    },
+    FirstLight {
+        date: String,
+        time: String,
+    },
+    FirstApp {
+        name: String,
+        date: String,
+    },
+    Packages {
+        installs: u64,
+        upgrades: u64,
+        aur: u64,
+        apps: String,
+    },
+    InstallDay {
+        date: String,
+        count: u64,
+        second: String,
+        second_count: u64,
+        aur: u64,
+    },
+    Shipped {
+        commits: u64,
+        repos: u64,
+        top: Vec<(String, usize)>,
+        languages: Vec<(String, usize)>,
+        last: String,
+    },
+    Binds {
+        total: u64,
+        modifiers: Vec<(String, usize)>,
+        actions: Vec<(String, usize)>,
+    },
+    Toolkit {
+        scripts: u64,
+        nvim: u64,
+        units: u64,
+        fonts: u64,
+    },
+    Clipboard {
+        items: u64,
+        images: u64,
+        domains: Vec<(String, usize)>,
+    },
+    FirstPlugin {
+        name: String,
+        author: String,
+        date: String,
+    },
+    Garden {
+        rows: Vec<(String, String)>,
+        installed: String,
+    },
+    Heatmap {
+        /// day label -> 24 hourly buckets
+        columns: Vec<(String, Vec<u32>)>,
+        max: u32,
+        total: String,
+        span: String,
+        busiest: String,
+        title: String,
+        /// Weeks read better with days as rows and hours across the top.
+        days_as_rows: bool,
+    },
+    ScreenTime {
+        total: String,
+        busiest_date: String,
+        busiest: String,
+        peak: String,
+        latest: String,
+        night: String,
+        streak: String,
+    },
+    Apps {
+        /// (label, time, icon)
+        rows: Vec<(String, String, Option<std::path::PathBuf>)>,
+        caption: String,
+    },
+    Terminal {
+        rows: Vec<(String, String)>,
+        commands: u64,
+    },
+    Agents {
+        name: String,
+        tokens: String,
+        days: String,
+        model: String,
+        agents: String,
+    },
+    Aesthetic {
+        theme: String,
+        themes: String,
+        binds: String,
+        edits: String,
+    },
+    Spine {
+        /// (date label, title, detail, major)
+        events: Vec<(String, String, String, bool)>,
+        span: String,
+    },
+    PeriodCover {
+        big: String,
+        label: String,
+        sub: String,
+    },
+    Count {
+        value: u64,
+        unit: String,
+        caption: String,
+    },
+    Rows {
+        headline: String,
+        caption: String,
+        rows: Vec<(String, String)>,
+    },
+    Outro {
+        headline: String,
+        sub: String,
+        rows: Vec<(String, String)>,
+    },
+    Empty {
+        headline: String,
+        body: String,
+    },
+    Finale {
+        rows: Vec<(String, String)>,
+        year: i32,
+        hostname: String,
+    },
+}
+
+impl Slide {
+    pub fn kicker(&self) -> &'static str {
+        match self {
+            Slide::Cover { .. } => "OMARCHY WRAPPED",
+            Slide::DayZero { .. } => "DAY ZERO",
+            Slide::FirstLight { .. } => "FIRST LIGHT",
+            Slide::FirstApp { .. } => "FIRST APP",
+            Slide::Packages { .. } => "THE HABIT",
+            Slide::InstallDay { .. } => "ONE DAY",
+            Slide::Shipped { .. } => "YOU SHIPPED",
+            Slide::Binds { .. } => "YOUR KEYS",
+            Slide::Toolkit { .. } => "THE TOOLKIT",
+            Slide::Clipboard { .. } => "THE CLIPBOARD",
+            Slide::FirstPlugin { .. } => "FIRST PLUGIN",
+            Slide::Garden { .. } => "THE GARDEN",
+            Slide::Heatmap { .. } => "THE SHAPE",
+            Slide::ScreenTime { .. } => "SCREEN TIME",
+            Slide::Apps { .. } => "MOST USED",
+            Slide::Terminal { .. } => "THE TERMINAL",
+            Slide::Agents { .. } => "CO-PILOTS",
+            Slide::Aesthetic { .. } => "THE LOOK",
+            Slide::PeriodCover { .. } => "YOUR OMARCHY",
+            Slide::Count { .. } => "THE NUMBERS",
+            Slide::Rows { .. } => "NEW THINGS",
+            Slide::Outro { .. } => "THAT'S A WRAP",
+            Slide::Empty { .. } => "NOT YET",
+            Slide::Spine { .. } => "THE YEAR",
+            Slide::Finale { .. } => "THAT'S A WRAP",
+        }
+    }
+}
+
+pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> {
+    let mut slides = Vec::new();
+    let year = Local::now().year();
+    let days = wrapped.days_since_install();
+    let who = display_name(wrapped);
+
+    slides.push(Slide::Cover {
+        hostname: who.clone(),
+        days: days.map(thousands_signed).unwrap_or_else(|| "?".into()),
+        year,
+    });
+
+    if let Some(installed) = wrapped.installed_at {
+        // The live ISO logged this in UTC before Omarchy switched the clock to IST.
+        // Converting it would invent a 5am install, so keep the recorded offset.
+        slides.push(Slide::DayZero {
+            date: full_date(installed.date_naive()),
+            time: installed.format("%H:%M").to_string(),
+            days: days.map(thousands_signed).unwrap_or_else(|| "?".into()),
+        });
+    }
+
+    if let Some(first) = wrapped.pacman.omarchy_at {
+        let local = first.with_timezone(&Local);
+        slides.push(Slide::FirstLight {
+            date: full_date(local.date_naive()),
+            time: local.format("%H:%M").to_string(),
+        });
+    }
+
+    if let Some(app) = &wrapped.pacman.first_app {
+        let date = wrapped
+            .pacman
+            .first_app_at
+            .map(|at| month_day(at.with_timezone(&Local).date_naive()))
+            .unwrap_or_default();
+        slides.push(Slide::FirstApp {
+            name: app.clone(),
+            date,
+        });
+    }
+
+    if wrapped.pacman.installs > 0 {
+        slides.push(Slide::Packages {
+            installs: wrapped.pacman.installs as u64,
+            upgrades: wrapped.pacman.upgrades as u64,
+            aur: wrapped.pacman.aur_packages.len() as u64,
+            apps: thousands(wrapped.system.desktop_apps as u64),
+        });
+    }
+
+    if let Some((day, count)) = wrapped.pacman.busiest_day {
+        let mut days: Vec<(NaiveDate, usize)> = wrapped
+            .pacman
+            .per_day
+            .iter()
+            .map(|(day, count)| (*day, *count))
+            .collect();
+        days.sort_by(|a, b| b.1.cmp(&a.1));
+        let second = days.get(1).copied().unwrap_or((day, 0));
+        slides.push(Slide::InstallDay {
+            date: full_date(day),
+            count: count as u64,
+            second: month_day(second.0),
+            second_count: second.1 as u64,
+            aur: wrapped.pacman.aur_packages.len() as u64,
+        });
+    }
+
+    if let Some(plugin) = wrapped.plugins.first() {
+        slides.push(Slide::FirstPlugin {
+            name: plugin.name.clone(),
+            author: author_label(&plugin.author),
+            date: plugin
+                .installed_at
+                .map(|at| month_day(at.date_naive()))
+                .unwrap_or_default(),
+        });
+    }
+
+    if !wrapped.plugins.authored.is_empty() {
+        let rows = wrapped
+            .plugins
+            .authored
+            .iter()
+            .map(|plugin| {
+                (
+                    plugin.name.clone(),
+                    plugin
+                        .installed_at
+                        .map(|at| month_day(at.date_naive()))
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
+        slides.push(Slide::Garden {
+            rows,
+            installed: thousands(wrapped.plugins.all.len() as u64),
+        });
+    }
+
+    let screen = &wrapped.screen;
+    if !screen.days.is_empty() {
+        let columns: Vec<(String, Vec<u32>)> = screen
+            .days
+            .iter()
+            .map(|(date, hours)| {
+                let mut row = vec![0u32; 24];
+                for (hour, minutes) in hours {
+                    if (*hour as usize) < 24 {
+                        row[*hour as usize] = *minutes;
+                    }
+                }
+                (month_day(*date), row)
+            })
+            .collect();
+        let max = columns
+            .iter()
+            .flat_map(|(_, row)| row.iter())
+            .copied()
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let span = match (screen.first_day, screen.last_day) {
+            (Some(first), Some(last)) => format!("{} → {}", month_day(first), month_day(last)),
+            _ => String::new(),
+        };
+        slides.push(Slide::Heatmap {
+            columns,
+            max,
+            total: span_minutes(screen.total_minutes),
+            span,
+            busiest: screen
+                .busiest_day
+                .map(|(day, minutes)| format!("{} · {}", month_day(day), span_minutes(minutes)))
+                .unwrap_or_default(),
+            title: "The shape of your month".into(),
+            days_as_rows: false,
+        });
+    }
+    if screen.total_minutes > 0 {
+        slides.push(Slide::ScreenTime {
+            total: span_minutes(screen.total_minutes),
+            busiest_date: screen
+                .busiest_day
+                .map(|(day, _)| month_day(day))
+                .unwrap_or_default(),
+            busiest: screen
+                .busiest_day
+                .map(|(_, minutes)| span_minutes(minutes))
+                .unwrap_or_default(),
+            peak: screen
+                .peak_hour
+                .map(|(hour, _)| hour_label(hour))
+                .unwrap_or_default(),
+            latest: screen.latest_hour.map(hour_label).unwrap_or_default(),
+            night: format!("{:.0}", screen.night_share * 100.0),
+            streak: screen.longest_streak.to_string(),
+        });
+    }
+
+    if wrapped.tracked_minutes_total() >= MIN_TRACKED_MINUTES {
+        let rows = wrapped
+            .apps
+            .iter()
+            .filter(|usage| usage.seconds >= 60)
+            .take(5)
+            .map(|usage| {
+                let icon = your_omarchy_core::icons::resolve(paths, &usage.app);
+                let label = icon
+                    .as_ref()
+                    .map(|icon| icon.name.clone())
+                    .unwrap_or_else(|| app_label(&usage.app));
+                (
+                    label,
+                    span_seconds(usage.seconds),
+                    icon.map(|icon| icon.path),
+                )
+            })
+            .collect::<Vec<_>>();
+        if !rows.is_empty() {
+            slides.push(Slide::Apps {
+                rows,
+                caption: format!(
+                    "{} of focused time since tracking began.",
+                    span_minutes(wrapped.tracked_minutes_total())
+                ),
+            });
+        }
+    }
+
+    if wrapped.git.commits > 0 {
+        slides.push(Slide::Shipped {
+            commits: wrapped.git.commits as u64,
+            repos: wrapped.git.repos as u64,
+            top: wrapped
+                .git
+                .top
+                .iter()
+                .map(|repo| (repo.name.clone(), repo.commits))
+                .collect(),
+            languages: wrapped.git.languages.clone(),
+            last: wrapped.git.last_commit.map(month_day).unwrap_or_default(),
+        });
+    }
+
+    if wrapped.system.binds > 0 {
+        slides.push(Slide::Binds {
+            total: wrapped.system.binds as u64,
+            modifiers: wrapped
+                .system
+                .bind_modifiers
+                .iter()
+                .take(4)
+                .cloned()
+                .collect(),
+            actions: wrapped
+                .system
+                .bind_actions
+                .iter()
+                .take(4)
+                .cloned()
+                .collect(),
+        });
+    }
+
+    if wrapped.system.user_scripts > 0 {
+        slides.push(Slide::Toolkit {
+            scripts: wrapped.system.user_scripts as u64,
+            nvim: wrapped.system.nvim_plugins as u64,
+            units: wrapped.system.user_units as u64,
+            fonts: wrapped.system.fonts as u64,
+        });
+    }
+
+    if wrapped.shell.clipboard_items > 0 {
+        slides.push(Slide::Clipboard {
+            items: wrapped.shell.clipboard_items as u64,
+            images: wrapped.shell.clipboard_images as u64,
+            domains: wrapped.shell.clipboard_domains.clone(),
+        });
+    }
+
+    if !wrapped.shell.top_commands.is_empty() {
+        slides.push(Slide::Terminal {
+            rows: wrapped
+                .shell
+                .top_commands
+                .iter()
+                .take(6)
+                .map(|(command, count)| (command.clone(), count.to_string()))
+                .collect(),
+            commands: wrapped.shell.commands as u64,
+        });
+    }
+
+    if let Some(agent) = wrapped.agents.busiest() {
+        let models: BTreeSet<&str> = agent
+            .top_model
+            .iter()
+            .map(|(model, _)| model.as_str())
+            .collect();
+        slides.push(Slide::Agents {
+            name: agent.name.clone(),
+            tokens: compact(agent.tokens),
+            days: thousands(agent.active_days as u64),
+            model: models
+                .into_iter()
+                .next()
+                .unwrap_or("a local model")
+                .to_string(),
+            agents: wrapped.agents.active_agents().to_string(),
+        });
+    }
+
+    if !wrapped.system.theme.is_empty() {
+        slides.push(Slide::Aesthetic {
+            theme: title_case(&wrapped.system.theme),
+            themes: thousands(wrapped.system.wallpapers.len() as u64),
+            binds: thousands(wrapped.system.binds as u64),
+            edits: thousands(wrapped.system.config_edits as u64),
+        });
+    }
+
+    let mut events: Vec<(NaiveDate, String, String, bool)> = Vec::new();
+    if let Some(installed) = wrapped.installed_at {
+        events.push((
+            installed.date_naive(),
+            "Disk wiped".into(),
+            "day zero".into(),
+            true,
+        ));
+    }
+    if let Some(first_light) = wrapped.pacman.omarchy_at {
+        events.push((
+            first_light.date_naive(),
+            "First light".into(),
+            "Omarchy boots".into(),
+            false,
+        ));
+    }
+    if let Some(plugin) = wrapped.plugins.first() {
+        if let Some(at) = plugin.installed_at {
+            events.push((
+                at.date_naive(),
+                plugin.name.clone(),
+                "first plugin".into(),
+                false,
+            ));
+        }
+    }
+    for plugin in &wrapped.plugins.authored {
+        if let Some(at) = plugin.installed_at {
+            events.push((
+                at.date_naive(),
+                plugin.name.clone(),
+                "you wrote it".into(),
+                true,
+            ));
+        }
+    }
+    events.push((
+        Local::now().date_naive(),
+        "Today".into(),
+        "still here".into(),
+        true,
+    ));
+    events.sort_by_key(|(date, _, _, _)| *date);
+    events.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
+
+    if events.len() > 2 {
+        let first = events
+            .first()
+            .map(|(date, _, _, _)| *date)
+            .unwrap_or_default();
+        let last = events
+            .last()
+            .map(|(date, _, _, _)| *date)
+            .unwrap_or_default();
+        let span = if first == last {
+            month_day(first)
+        } else {
+            format!("{} → {}", month_day(first), month_day(last))
+        };
+        slides.push(Slide::Spine {
+            events: events
+                .into_iter()
+                .map(|(date, title, detail, major)| (month_day(date), title, detail, major))
+                .collect(),
+            span,
+        });
+    }
+
+    let mut rows: Vec<(String, String)> = Vec::new();
+    if let Some(days) = days {
+        rows.push(("Days on Omarchy".into(), days.to_string()));
+    }
+    rows.push((
+        "Packages installed".into(),
+        thousands(wrapped.pacman.installs as u64),
+    ));
+    rows.push((
+        "Plugins authored".into(),
+        wrapped.plugins.authored.len().to_string(),
+    ));
+    if screen.total_minutes > 0 {
+        rows.push((
+            "Screen time tracked".into(),
+            span_minutes(screen.total_minutes),
+        ));
+    }
+    slides.push(Slide::Finale {
+        rows,
+        year,
+        hostname: host_label(&wrapped.system.hostname),
+    });
+
+    slides
+}
+
+/// `prathamesh913` is not a name anyone wants on a title card.
+fn display_name(wrapped: &Wrapped) -> String {
+    let user = wrapped.system.user.trim();
+    if user.is_empty() {
+        return if wrapped.hostname.is_empty() {
+            user_name()
+        } else {
+            host_label(&wrapped.hostname)
+        };
+    }
+    name_from(user)
+}
+
+/// The same name without loading every collector, for period decks.
+pub fn user_name() -> String {
+    let user = std::env::var("USER").unwrap_or_default();
+    name_from(user.trim())
+}
+
+fn name_from(user: &str) -> String {
+    if user.is_empty() {
+        return "this machine".into();
+    }
+    let trimmed = user.trim_end_matches(|c: char| c.is_ascii_digit());
+    let name = if trimmed.is_empty() { user } else { trimmed };
+    title_case(&name.replace(['_', '.'], " "))
+}
+
+fn author_label(author: &str) -> String {
+    let name = author.split('(').next().unwrap_or("").trim();
+    if name.is_empty() {
+        "Someone".into()
+    } else {
+        name.to_string()
+    }
+}
+
+fn host_label(hostname: &str) -> String {
+    let trimmed = hostname.trim();
+    if trimmed.is_empty() {
+        "this machine".into()
+    } else {
+        title_case(trimmed)
+    }
+}
+
+fn title_case(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// Window classes are lower-case app ids; slides want "Alacritty", "Zen".
+pub fn app_label(class: &str) -> String {
+    let class = class.trim();
+    match class {
+        "zen" | "zen-browser" => "Zen".into(),
+        "code" | "code-oss" => "VS Code".into(),
+        "com.mitchellh.ghostty" => "Ghostty".into(),
+        _ => title_case(class),
+    }
+}
+
+fn thousands_signed(n: i64) -> String {
+    if n >= 0 {
+        thousands(n as u64)
+    } else {
+        format!("-{}", thousands((-n) as u64))
+    }
+}
+
+/// 9_204_311 -> "9.2M"; big token counts do not need six digits on a slide.
+fn compact(n: u64) -> String {
+    match n {
+        0..=9_999 => thousands(n),
+        10_000..=999_999 => format!("{:.0}k", n as f64 / 1_000.0),
+        1_000_000..=999_999_999 => format!("{:.1}M", n as f64 / 1_000_000.0),
+        _ => format!("{:.2}B", n as f64 / 1_000_000_000.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compacts_token_counts() {
+        assert_eq!(compact(42), "42");
+        assert_eq!(compact(9_204), "9,204");
+        assert_eq!(compact(12_345), "12k");
+        assert_eq!(compact(9_204_311), "9.2M");
+    }
+
+    #[test]
+    fn picks_the_week_when_the_store_has_focus_for_it() {
+        let home = std::env::temp_dir().join(format!("your-omarchy-period-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let paths = your_omarchy_core::Paths::at(&home);
+        let store = Store::at(paths.your_omarchy_state());
+        store.ensure().unwrap();
+
+        let today = Local::now().date_naive();
+        store
+            .update_day(today, |day| day.add_focus("zen", 600))
+            .unwrap();
+
+        assert_eq!(best_period(&paths), Period::week_of(today));
+        assert_eq!(
+            period_badge(&paths, Period::week_of(today)).as_deref(),
+            Some("1 of 1 day measured")
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn labels_window_classes() {
+        assert_eq!(app_label("zen"), "Zen");
+        assert_eq!(app_label("Alacritty"), "Alacritty");
+        assert_eq!(app_label("com.mitchellh.ghostty"), "Ghostty");
+    }
+}
+
+/// Weekly and monthly decks, read from the daily store. `year` keeps using `build`,
+/// which can still reach all-time sources the store does not carry.
+pub fn build_period(paths: &your_omarchy_core::Paths, period: Period, who: &str) -> Vec<Slide> {
+    let store = Store::at(paths.your_omarchy_state());
+    let summary = summary::load(&store, period);
+    let previous = summary::load(&store, period.previous());
+    let noun = period.noun();
+    let mut slides = Vec::new();
+
+    slides.push(Slide::PeriodCover {
+        big: period.short(),
+        label: period.label(),
+        sub: format!("{}, here is your {noun}.", who),
+    });
+
+    if summary.focus_total >= 60 {
+        let rows = summary
+            .focus
+            .iter()
+            .filter(|(_, seconds)| *seconds >= 60)
+            .take(5)
+            .map(|(app, seconds)| {
+                let icon = your_omarchy_core::icons::resolve(paths, app);
+                let label = icon
+                    .as_ref()
+                    .map(|icon| icon.name.clone())
+                    .unwrap_or_else(|| app_label(app));
+                (label, span_seconds(*seconds), icon.map(|icon| icon.path))
+            })
+            .collect::<Vec<_>>();
+        if !rows.is_empty() {
+            let change = if previous.focus_total >= 60 {
+                delta(summary.focus_total, previous.focus_total)
+            } else {
+                None
+            };
+            let caption = match change {
+                Some(change) => format!(
+                    "{} focused · {:+.0}% vs last {noun}.",
+                    focus_label(summary.focus_total),
+                    change
+                ),
+                None => format!(
+                    "{} focused · the first {noun} with focus data.",
+                    focus_label(summary.focus_total)
+                ),
+            };
+            slides.push(Slide::Apps { rows, caption });
+        }
+    }
+
+    if summary.screen_minutes > 0 {
+        let weekly = period.kind == your_omarchy_core::period::Kind::Week;
+        let columns = summary
+            .days
+            .iter()
+            .map(|(date, day)| {
+                let mut buckets = vec![0u32; 24];
+                for (hour, minutes) in day.screen.iter().enumerate().take(24) {
+                    buckets[hour] = *minutes;
+                }
+                let label = if weekly {
+                    date.format("%a %-d").to_string()
+                } else {
+                    month_day(*date)
+                };
+                (label, buckets)
+            })
+            .collect::<Vec<_>>();
+        let max = columns
+            .iter()
+            .flat_map(|(_, row)| row.iter())
+            .copied()
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        slides.push(Slide::Heatmap {
+            columns,
+            max,
+            total: span_minutes(summary.screen_minutes),
+            span: period.label(),
+            busiest: summary
+                .busiest_day
+                .map(|(date, seconds)| format!("{} · {}", month_day(date), span_seconds(seconds)))
+                .unwrap_or_default(),
+            title: format!("The shape of your {noun}"),
+            days_as_rows: weekly,
+        });
+    }
+
+    if summary.commits > 0 {
+        slides.push(Slide::Count {
+            value: summary.commits as u64,
+            unit: "commits".into(),
+            caption: format!("authored this {noun}."),
+        });
+    }
+
+    if summary.installs > 0 {
+        let upgrades = if summary.upgrades > 0 {
+            format!(" Plus {} upgrades.", thousands(summary.upgrades as u64))
+        } else {
+            String::new()
+        };
+        slides.push(Slide::Count {
+            value: summary.installs as u64,
+            unit: "packages".into(),
+            caption: format!("installed this {noun}.{upgrades}"),
+        });
+    }
+
+    if !summary.plugins.is_empty() {
+        slides.push(Slide::Rows {
+            headline: format!(
+                "{} new plugin{}",
+                summary.plugins.len(),
+                plural(summary.plugins.len())
+            ),
+            caption: format!("Added to Omarchy this {noun}."),
+            rows: summary
+                .plugins
+                .iter()
+                .map(|(date, name)| (name.clone(), month_day(*date)))
+                .collect(),
+        });
+    }
+
+    let has_content = slides.len() > 1;
+    if !has_content {
+        slides.push(Slide::Empty {
+            headline: "Nothing tracked yet".into(),
+            body: format!(
+                "The store has no measured data for this {noun}. The tracker writes while you work; \
+                 run `your-omarchy doctor` to see what is missing."
+            ),
+        });
+    }
+
+    slides.push(Slide::Outro {
+        headline: format!("That was your {noun}."),
+        sub: format!(
+            "{} of it measured, {} backfilled.",
+            summary.measured_days,
+            summary.days.len().saturating_sub(summary.measured_days)
+        ),
+        rows: vec![
+            ("Focused time".into(), focus_label(summary.focus_total)),
+            ("Screen time".into(), span_minutes(summary.screen_minutes)),
+            ("Commits".into(), thousands(summary.commits as u64)),
+            ("Packages".into(), thousands(summary.installs as u64)),
+        ],
+    });
+
+    slides
+}
+
+/// Under a minute of focus reads as a dash, not "0m".
+fn focus_label(seconds: u64) -> String {
+    if seconds == 0 {
+        "—".into()
+    } else if seconds < 60 {
+        "<1m".into()
+    } else {
+        span_seconds(seconds)
+    }
+}
+
+fn plural(count: usize) -> &'static str {
+    if count == 1 {
+        ""
+    } else {
+        "s"
+    }
+}
+
+/// The period that has the most to say right now: this week when it has any
+/// substance, otherwise the current month.
+pub fn best_period(paths: &your_omarchy_core::Paths) -> Period {
+    let store = Store::at(paths.your_omarchy_state());
+    let today = Local::now().date_naive();
+    let week = Period::week_of(today);
+    let summary = summary::load(&store, week);
+    if summary.focus_total >= 60 || summary.days.len() >= 3 {
+        week
+    } else {
+        Period::month_of(today)
+    }
+}
+
+/// "3 of 7 days measured" — the trust label the decks show in their footer.
+pub fn period_badge(paths: &your_omarchy_core::Paths, period: Period) -> Option<String> {
+    let store = Store::at(paths.your_omarchy_state());
+    let summary = summary::load(&store, period);
+    if summary.days.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{} of {} day{} measured",
+        summary.measured_days,
+        summary.days.len(),
+        plural(summary.days.len())
+    ))
+}

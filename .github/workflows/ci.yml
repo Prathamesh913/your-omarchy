@@ -1,0 +1,23 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libfontconfig1-dev libvulkan-dev libx11-xcb-dev \
+            libxcb1-dev clang
+      - name: format
+        run: cargo fmt --all -- --check
+      - name: test
+        run: cargo test --locked

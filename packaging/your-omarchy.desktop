@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Your Omarchy
+Comment=Weekly, monthly and yearly recaps for your Omarchy install
+Exec=your-omarchy
+Icon=your-omarchy
+Terminal=false
+Categories=Utility;
+Keywords=omarchy;wrapped;recap;stats;year;
+StartupNotify=true
+Actions=Setup;
+
+[Desktop Action Setup]
+Name=Run setup
+Exec=your-omarchy setup

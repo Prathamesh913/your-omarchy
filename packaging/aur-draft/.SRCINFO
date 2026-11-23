@@ -1,0 +1,19 @@
+pkgbase = your-omarchy-git
+	pkgdesc = Weekly, monthly and yearly recaps for an Omarchy install
+	pkgver = 0.1.0
+	pkgrel = 1
+	url = https://github.com/prathamesh913/your-omarchy
+	arch = x86_64
+	license = MIT
+	makedepends = cargo
+	makedepends = rust
+	depends = hyprland
+	depends = git
+	depends = librsvg
+	depends = libnotify
+	provides = your-omarchy
+	conflicts = your-omarchy
+	source = your-omarchy-git::git+https://github.com/prathamesh913/your-omarchy.git
+	sha256sums = SKIP
+
+pkgname = your-omarchy-git

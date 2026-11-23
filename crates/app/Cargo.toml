@@ -1,0 +1,18 @@
+[package]
+name = "your-omarchy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Weekly, monthly and yearly recaps for an Omarchy install"
+
+[[bin]]
+name = "your-omarchy"
+path = "src/main.rs"
+
+[dependencies]
+gpui = "0.2.2"
+# gpui -> gpui_http_client -> zed-async-tar -> xattr 0.2.3, which calls
+# libc::ENOATTR; libc dropped it. Pinning libc is the whole fix.
+libc = "=0.2.174"
+your-omarchy-core.workspace = true
+chrono.workspace = true

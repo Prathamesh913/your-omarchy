@@ -1,0 +1,6 @@
+[Unit]
+Description=Your Omarchy weekly recap notification
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/your-omarchy notify

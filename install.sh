@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Builds both binaries, installs them into ~/.local/bin, enables the tracker, and
+# reconstructs whatever history already exists.
+set -euo pipefail
+
+cd "$(dirname "$0")"
+
+cargo build --release -p your-omarchy -p your-omarchy-track
+install -Dm755 target/release/your-omarchy ~/.local/bin/your-omarchy
+install -Dm755 target/release/your-omarchy-track ~/.local/bin/your-omarchy-track
+install -Dm644 packaging/your-omarchy-track.service ~/.config/systemd/user/your-omarchy-track.service
+install -Dm644 packaging/your-omarchy-weekly.service ~/.config/systemd/user/your-omarchy-weekly.service
+install -Dm644 packaging/your-omarchy-weekly.timer ~/.config/systemd/user/your-omarchy-weekly.timer
+
+install -Dm644 packaging/your-omarchy.desktop ~/.local/share/applications/your-omarchy.desktop
+install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/your-omarchy.svg
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database ~/.local/share/applications || true
+fi
+
+if [ ! -f ~/.config/your-omarchy/config.toml ]; then
+  install -Dm644 /dev/null ~/.config/your-omarchy/config.toml
+  cat > ~/.config/your-omarchy/config.toml <<'CFG'
+# Window titles can contain URLs and file names, so they are off by default.
+store_titles = false
+# Raw events are pruned after this many days; daily rollups are kept forever.
+retention_days = 90
+CFG
+fi
+
+systemctl --user daemon-reload
+
+~/.local/bin/your-omarchy backfill
+
+echo
+echo "installed. run: your-omarchy"
+echo "first launch asks before starting the tracker."
+

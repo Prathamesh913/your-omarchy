@@ -1,0 +1,16 @@
+[package]
+name = "your-omarchy-track"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Records Hyprland focus and screen time into the Your Omarchy store"
+
+[[bin]]
+name = "your-omarchy-track"
+path = "src/main.rs"
+
+[dependencies]
+your-omarchy-core.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
