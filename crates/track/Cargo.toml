@@ -14,3 +14,4 @@ your-omarchy-core.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+zbus = "5"

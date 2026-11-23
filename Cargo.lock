@@ -6933,6 +6933,7 @@ dependencies = [
  "serde",
  "serde_json",
  "your-omarchy-core",
+ "zbus",
 ]
 
 [[package]]

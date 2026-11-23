@@ -27,7 +27,7 @@ pub use period::{Kind, Period};
 pub use plugins::{Plugin, Plugins};
 pub use screentime::Screen;
 pub use shell::Shell;
-pub use store::{Config, Day, Event, Store};
+pub use store::{Config, Day, Event, FlowSession, Store};
 pub use summary::PeriodSummary;
 pub use system::System;
 pub use tracked::AppUsage;

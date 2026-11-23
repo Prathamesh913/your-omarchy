@@ -6,10 +6,17 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use chrono::{Local, NaiveDate};
+use chrono::{DateTime, FixedOffset, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 
 pub const SCHEMA: u32 = 1;
+
+/// Two focus intervals closer together than this still belong to one flow
+/// session. A lunch break should end a session; a glance at a notification
+/// should not.
+pub const FLOW_GAP_MINUTES: i64 = 30;
+/// Anything shorter than this is a burst, not deep work.
+pub const FLOW_MIN_MINUTES: u64 = 5;
 
 /// How a number got here. Surfaced in the UI so a backfilled guess never looks
 /// like a measurement.
@@ -25,6 +32,19 @@ pub struct Day {
     /// Workspace name -> seconds.
     #[serde(default)]
     pub workspaces: BTreeMap<String, u64>,
+    /// Workspace name -> window class -> focused seconds while that workspace
+    /// was active. This is the "role" a workspace served that day.
+    #[serde(default)]
+    pub workspace_focus: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Seconds of music playback reported by MPRIS.
+    #[serde(default)]
+    pub media_seconds: u64,
+    /// Artist -> playback seconds.
+    #[serde(default)]
+    pub media_artists: BTreeMap<String, u64>,
+    /// Track title -> playback seconds.
+    #[serde(default)]
+    pub media_titles: BTreeMap<String, u64>,
     /// Minutes of screen-on time per hour, 24 entries.
     #[serde(default)]
     pub screen: Vec<u32>,
@@ -79,6 +99,36 @@ impl Day {
         }
         *self.workspaces.entry(name.to_string()).or_default() += seconds;
         self.sources.insert("workspaces".into(), MEASURED.into());
+    }
+
+    /// Records what a workspace was actually used for: the focused app while it
+    /// was the active workspace.
+    pub fn add_workspace_focus(&mut self, workspace: &str, app: &str, seconds: u64) {
+        if workspace.is_empty() || app.is_empty() || seconds == 0 {
+            return;
+        }
+        *self
+            .workspace_focus
+            .entry(workspace.to_string())
+            .or_default()
+            .entry(app.to_string())
+            .or_default() += seconds;
+        self.sources
+            .insert("workspace_focus".into(), MEASURED.into());
+    }
+
+    pub fn add_media(&mut self, artist: &str, title: &str, seconds: u64) {
+        if seconds == 0 {
+            return;
+        }
+        self.media_seconds += seconds;
+        if !artist.is_empty() {
+            *self.media_artists.entry(artist.to_string()).or_default() += seconds;
+        }
+        if !title.is_empty() {
+            *self.media_titles.entry(title.to_string()).or_default() += seconds;
+        }
+        self.sources.insert("media".into(), MEASURED.into());
     }
 
     pub fn add_screen(&mut self, hour: u8, seconds: u64) {
@@ -139,6 +189,26 @@ pub struct Event {
 impl Event {
     pub fn seconds(&self) -> i64 {
         (self.end - self.start).num_seconds()
+    }
+}
+
+/// A contiguous stretch of focus. Focus intervals join a session when the gap
+/// between them is under [`FLOW_GAP_MINUTES`]; the session lasts from the first
+/// interval's start to the last interval's end.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowSession {
+    /// Date the session started, in the offset the tracker recorded.
+    pub date: NaiveDate,
+    pub start: DateTime<FixedOffset>,
+    pub end: DateTime<FixedOffset>,
+    pub seconds: u64,
+    /// The app that held focus the longest during the session.
+    pub main_app: String,
+}
+
+impl FlowSession {
+    pub fn minutes(&self) -> u64 {
+        self.seconds / 60
     }
 }
 
@@ -306,6 +376,60 @@ impl Store {
             .collect()
     }
 
+    /// Merges focus intervals into flow sessions. Sessions shorter than five
+    /// minutes are dropped: they are bursts, not deep work.
+    pub fn flow_sessions(&self) -> Vec<FlowSession> {
+        let mut events: Vec<Event> = self
+            .events()
+            .into_iter()
+            .filter(|event| event.kind == "focus" && event.seconds() >= 2 && !event.name.is_empty())
+            .collect();
+        events.sort_by(|a, b| a.start.cmp(&b.start));
+
+        let mut sessions = Vec::new();
+        let mut current: Option<FlowBuilder> = None;
+
+        for event in events {
+            let seconds = event.seconds() as u64;
+            match current.as_mut() {
+                Some(flow) if (event.start - flow.end).num_minutes() < FLOW_GAP_MINUTES => {
+                    if event.end > flow.end {
+                        flow.end = event.end;
+                    }
+                    *flow.apps.entry(event.name).or_default() += seconds;
+                }
+                _ => {
+                    if let Some(flow) = current.take() {
+                        if let Some(session) = flow.finish() {
+                            sessions.push(session);
+                        }
+                    }
+                    let mut apps = BTreeMap::new();
+                    apps.insert(event.name, seconds);
+                    current = Some(FlowBuilder {
+                        start: event.start,
+                        end: event.end,
+                        apps,
+                    });
+                }
+            }
+        }
+
+        if let Some(flow) = current.take() {
+            if let Some(session) = flow.finish() {
+                sessions.push(session);
+            }
+        }
+        sessions
+    }
+
+    /// The single longest stretch of unbroken focus in the store.
+    pub fn longest_flow(&self) -> Option<FlowSession> {
+        self.flow_sessions()
+            .into_iter()
+            .max_by_key(|session| session.seconds)
+    }
+
     /// Raw events are only needed for recomputing recent days.
     pub fn prune_events(&self, retention_days: u32) -> io::Result<usize> {
         let Ok(raw) = std::fs::read_to_string(self.events_path()) else {
@@ -351,6 +475,30 @@ impl Store {
         write_atomic(&self.events_path(), out.as_bytes())?;
         let _ = std::fs::rename(&legacy, legacy.with_extension("jsonl.migrated"));
         Ok(())
+    }
+}
+
+struct FlowBuilder {
+    start: DateTime<FixedOffset>,
+    end: DateTime<FixedOffset>,
+    apps: BTreeMap<String, u64>,
+}
+
+impl FlowBuilder {
+    fn finish(self) -> Option<FlowSession> {
+        let seconds = (self.end - self.start).num_seconds();
+        if seconds < (FLOW_MIN_MINUTES * 60) as i64 {
+            return None;
+        }
+        let mut apps: Vec<(String, u64)> = self.apps.into_iter().collect();
+        apps.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        Some(FlowSession {
+            date: self.start.date_naive(),
+            start: self.start,
+            end: self.end,
+            seconds: seconds as u64,
+            main_app: apps.first().map(|(app, _)| app.clone()).unwrap_or_default(),
+        })
     }
 }
 
@@ -516,6 +664,62 @@ mod tests {
         assert_eq!(store.prune_events(90).unwrap(), 1);
         assert_eq!(store.events().len(), 1);
         let _ = std::fs::remove_dir_all(store.root());
+    }
+
+    #[test]
+    fn groups_focus_into_flow_sessions() {
+        let store = temp_store("flow");
+        let tz = chrono::FixedOffset::east_opt(5 * 3600 + 1800).unwrap();
+        let at = |hour, minute| tz.with_ymd_and_hms(2026, 11, 22, hour, minute, 0).unwrap();
+        for (start, end, app) in [
+            (at(10, 0), at(10, 30), "zen"),
+            (at(10, 45), at(11, 15), "alacritty"),
+            (at(12, 0), at(12, 10), "zen"),
+        ] {
+            store
+                .append_event(&Event {
+                    kind: "focus".into(),
+                    start,
+                    end,
+                    name: app.into(),
+                    title: String::new(),
+                })
+                .unwrap();
+        }
+
+        let sessions = store.flow_sessions();
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0].seconds, 75 * 60);
+        assert_eq!(
+            sessions[0].date,
+            NaiveDate::from_ymd_opt(2026, 11, 22).unwrap()
+        );
+        assert_eq!(sessions[1].seconds, 10 * 60);
+        assert_eq!(store.longest_flow().unwrap().seconds, 75 * 60);
+        let _ = std::fs::remove_dir_all(store.root());
+    }
+
+    #[test]
+    fn workspace_roles_are_derived_from_focus() {
+        let date = NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
+        let mut day = Day::new(date);
+        day.add_workspace_focus("1", "zen", 600);
+        day.add_workspace_focus("1", "alacritty", 1200);
+        day.add_workspace_focus("2", "zen", 300);
+        assert_eq!(day.workspace_focus["1"]["alacritty"], 1200);
+        assert_eq!(day.sources["workspace_focus"], MEASURED);
+    }
+
+    #[test]
+    fn media_rolls_up_into_a_day() {
+        let date = NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
+        let mut day = Day::new(date);
+        day.add_media("Bonobo", "Kerala", 180);
+        day.add_media("Bonobo", "Migration", 120);
+        assert_eq!(day.media_seconds, 300);
+        assert_eq!(day.media_artists["Bonobo"], 300);
+        assert_eq!(day.media_titles.len(), 2);
+        assert_eq!(day.sources["media"], MEASURED);
     }
 
     #[test]
