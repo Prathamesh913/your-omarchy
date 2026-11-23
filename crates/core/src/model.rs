@@ -1,9 +1,10 @@
 use chrono::{DateTime, FixedOffset, Local};
 
 use crate::paths::Paths;
+use crate::store::{FlowSession, Store};
 use crate::{
-    agents, git, pacman, plugins, screentime, shell, system, tracked, Agents, Git, Pacman, Plugins,
-    Screen, Shell, System,
+    agents, git, pacman, plugins, screentime, shell, summary, system, tracked, Agents, Git, Pacman,
+    Plugins, Screen, Shell, System,
 };
 
 /// Everything the slides can talk about, collected once at startup.
@@ -20,6 +21,15 @@ pub struct Wrapped {
     pub git: Git,
     /// Focus time per app, from the interval log the tracker writes.
     pub apps: Vec<tracked::AppUsage>,
+    /// Workspace name -> dwell seconds, biggest first.
+    pub workspaces: Vec<(String, u64)>,
+    /// (workspace, app that owned it, seconds in that app).
+    pub workspace_roles: Vec<(String, String, u64)>,
+    /// The longest unbroken focus session on record.
+    pub longest_flow: Option<FlowSession>,
+    pub media_seconds: u64,
+    pub media_artists: Vec<(String, u64)>,
+    pub media_titles: Vec<(String, u64)>,
 }
 
 impl Wrapped {
@@ -35,6 +45,12 @@ impl Wrapped {
             system: System::default(),
             git: Git::default(),
             apps: Vec::new(),
+            workspaces: Vec::new(),
+            workspace_roles: Vec::new(),
+            longest_flow: None,
+            media_seconds: 0,
+            media_artists: Vec::new(),
+            media_titles: Vec::new(),
         }
         .fill(paths)
     }
@@ -50,6 +66,16 @@ impl Wrapped {
         self.system = system::collect(paths);
         self.git = git::collect(paths);
         self.apps = tracked::collect(paths);
+
+        let store = Store::at(paths.your_omarchy_state());
+        let days = store.days();
+        self.workspaces = summary::workspace_totals(&days);
+        self.workspace_roles = summary::workspace_roles(&days);
+        self.media_seconds = days.iter().map(|day| day.media_seconds).sum();
+        self.media_artists = summary::media_artists(&days);
+        self.media_titles = summary::media_titles(&days);
+        self.longest_flow = store.longest_flow();
+
         self.hostname = self.system.hostname.clone();
         self
     }

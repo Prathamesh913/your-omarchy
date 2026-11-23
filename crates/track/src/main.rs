@@ -1,13 +1,17 @@
 //! Listens to Hyprland's event socket and turns it into two things: raw focus
 //! intervals in `events.jsonl`, and today's rollup in `daily/<date>.json`.
 //!
-//! Event-driven beats polling: focus changes arrive the moment they happen, so an
-//! interval is exact to the second instead of rounded to a five-second sample.
+//! Nothing is polled. Focus changes arrive on Hyprland's socket, idle changes
+//! arrive as logind DBus signals, and playback changes arrive on the MPRIS
+//! session bus. The loop only wakes for an event, a reconnect, or the periodic
+//! flush.
 
-use std::io::{BufRead, BufReader};
-use std::os::unix::net::UnixStream;
-use std::sync::mpsc::{channel, RecvTimeoutError};
-use std::thread;
+mod hypr;
+mod idle;
+mod media;
+
+use std::collections::BTreeMap;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, NaiveDate, Timelike};
@@ -15,7 +19,15 @@ use your_omarchy_core::store::{load_config, Config, Day, Event, Store, MEASURED}
 use your_omarchy_core::Paths;
 
 const FLUSH: Duration = Duration::from_secs(15);
-const IDLE_POLL: Duration = Duration::from_secs(5);
+
+/// Everything that can wake the tracker loop.
+enum Signal {
+    Hypr(String),
+    Idle(bool),
+    Media(media::NowPlaying),
+    /// The Hyprland stream dropped; close any open intervals.
+    HyprDown,
+}
 
 fn main() {
     let paths = Paths::discover();
@@ -33,19 +45,13 @@ fn main() {
         if config.store_titles { "on" } else { "off" }
     );
 
+    let (tx, rx) = channel();
+    hypr::watch(tx.clone());
+    idle::watch(tx.clone());
+    media::watch(tx.clone());
+
     let mut tracker = Tracker::new(store, config);
-    loop {
-        match socket_path() {
-            Some(path) => match UnixStream::connect(&path) {
-                Ok(stream) => {
-                    eprintln!("your-omarchy-track: listening on {}", path.display());
-                    tracker.run(stream);
-                }
-                Err(_) => thread::sleep(Duration::from_secs(3)),
-            },
-            None => thread::sleep(Duration::from_secs(3)),
-        }
-    }
+    tracker.run(rx);
 }
 
 struct Open {
@@ -64,7 +70,10 @@ struct Tracker {
     idle: bool,
     dirty: bool,
     last_flush: Instant,
-    last_idle_poll: Instant,
+    now_playing: Option<media::NowPlaying>,
+    media_seconds: u64,
+    media_artists: BTreeMap<String, u64>,
+    media_titles: BTreeMap<String, u64>,
 }
 
 impl Tracker {
@@ -76,11 +85,18 @@ impl Tracker {
             day: Day::new(date),
             screen_seconds: [0; 24],
             focus: None,
-            workspace: None,
+            workspace: hypr::active_workspace().map(|name| Open {
+                name,
+                title: String::new(),
+                start: Local::now(),
+            }),
             idle: false,
             dirty: false,
             last_flush: Instant::now(),
-            last_idle_poll: Instant::now(),
+            now_playing: None,
+            media_seconds: 0,
+            media_artists: BTreeMap::new(),
+            media_titles: BTreeMap::new(),
         };
         tracker.load_day(date);
         tracker
@@ -92,36 +108,71 @@ impl Tracker {
         for (hour, minutes) in self.day.screen.iter().enumerate().take(24) {
             self.screen_seconds[hour] = (*minutes as u64) * 60;
         }
+        self.media_seconds = self.day.media_seconds;
+        self.media_artists = self.day.media_artists.clone();
+        self.media_titles = self.day.media_titles.clone();
     }
 
-    fn run(&mut self, stream: UnixStream) {
-        let (tx, rx) = channel::<String>();
-        thread::spawn(move || {
-            for line in BufReader::new(stream).lines() {
-                match line {
-                    Ok(line) => {
-                        if tx.send(line).is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
-
+    fn run(&mut self, rx: Receiver<Signal>) {
         loop {
-            match rx.recv_timeout(Duration::from_secs(1)) {
-                Ok(line) => self.handle(&line),
+            // While idle there is nothing to accrue: block on the channel so the
+            // daemon takes zero timer wakeups until logind says the user is back.
+            let received = if self.idle {
+                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            } else {
+                rx.recv_timeout(Duration::from_secs(1))
+            };
+
+            match received {
+                Ok(Signal::Hypr(line)) => self.handle(&line),
+                Ok(Signal::Idle(idle)) => self.set_idle(idle),
+                Ok(Signal::Media(now_playing)) => self.now_playing = Some(now_playing),
+                Ok(Signal::HyprDown) => self.close_all(),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
                     self.close_all();
-                    self.flush();
                     return;
                 }
             }
 
-            self.tick();
+            if self.idle {
+                self.flush();
+            } else {
+                self.tick();
+            }
         }
+    }
+
+    fn set_idle(&mut self, idle: bool) {
+        if idle && !self.idle {
+            self.close_all();
+        } else if !idle && self.idle {
+            // Coming back from idle: reopen the workspace and window the user
+            // returned to, since both were closed while locked.
+            if self.workspace.is_none() {
+                self.workspace = hypr::active_workspace().map(|name| Open {
+                    name,
+                    title: String::new(),
+                    start: Local::now(),
+                });
+            }
+            if self.focus.is_none() {
+                if let Some((class, title)) = hypr::active_window() {
+                    if !is_lock_class(&class) {
+                        self.focus = Some(Open {
+                            name: class,
+                            title: if self.config.store_titles {
+                                title
+                            } else {
+                                String::new()
+                            },
+                            start: Local::now(),
+                        });
+                    }
+                }
+            }
+        }
+        self.idle = idle;
     }
 
     fn handle(&mut self, line: &str) {
@@ -136,6 +187,19 @@ impl Tracker {
                 self.switch_focus(class.trim(), title.trim(), now);
             }
             "workspace" => {
+                // Split the open focus interval at the workspace boundary so the
+                // new workspace gets credited with the work done on it.
+                let previous = self.focus.take();
+                if let Some(open) = previous {
+                    let name = open.name.clone();
+                    let title = open.title.clone();
+                    self.record(open, now);
+                    self.focus = Some(Open {
+                        name,
+                        title,
+                        start: now,
+                    });
+                }
                 self.close_workspace(now);
                 self.workspace = Some(Open {
                     name: data.trim().to_string(),
@@ -149,7 +213,7 @@ impl Tracker {
     }
 
     fn switch_focus(&mut self, class: &str, title: &str, now: DateTime<Local>) {
-        let locked = matches!(class, "hyprlock" | "swaylock" | "gtklock");
+        let locked = is_lock_class(class);
         if class.is_empty() || locked {
             self.close_focus(now);
             if locked {
@@ -183,19 +247,28 @@ impl Tracker {
             self.load_day(now.date_naive());
         }
 
-        if self.last_idle_poll.elapsed() >= IDLE_POLL {
-            self.last_idle_poll = Instant::now();
-            let idle = session_idle();
-            if idle && !self.idle {
-                self.close_all();
-            }
-            self.idle = idle;
-        }
-
         if !self.idle && self.focus.is_some() {
             let hour = now.hour() as usize;
             self.screen_seconds[hour.min(23)] += 1;
             self.dirty = true;
+        }
+
+        if !self.idle {
+            if let Some(playing) = &self.now_playing {
+                if playing.playing {
+                    self.media_seconds += 1;
+                    if !playing.artist.is_empty() {
+                        *self
+                            .media_artists
+                            .entry(playing.artist.clone())
+                            .or_default() += 1;
+                    }
+                    if !playing.title.is_empty() {
+                        *self.media_titles.entry(playing.title.clone()).or_default() += 1;
+                    }
+                    self.dirty = true;
+                }
+            }
         }
 
         if self.last_flush.elapsed() >= FLUSH {
@@ -215,11 +288,21 @@ impl Tracker {
         }
     }
 
+    fn apply_media(&mut self) {
+        self.day.media_seconds = self.media_seconds;
+        self.day.media_artists = self.media_artists.clone();
+        self.day.media_titles = self.media_titles.clone();
+        if self.media_seconds > 0 {
+            self.day.sources.insert("media".into(), MEASURED.into());
+        }
+    }
+
     fn flush(&mut self) {
         if !self.dirty {
             return;
         }
         self.apply_screen();
+        self.apply_media();
         if let Err(error) = self.store.save_day(&self.day) {
             eprintln!("your-omarchy-track: could not write day: {error}");
         }
@@ -267,6 +350,10 @@ impl Tracker {
         let seconds = event.seconds();
         if seconds >= 1 {
             self.day.add_focus(&open.name, seconds as u64);
+            if let Some(workspace) = &self.workspace {
+                self.day
+                    .add_workspace_focus(&workspace.name, &open.name, seconds as u64);
+            }
             let _ = self.store.append_event(&event);
             self.dirty = true;
         }
@@ -280,33 +367,6 @@ impl Tracker {
     }
 }
 
-fn socket_path() -> Option<std::path::PathBuf> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
-    let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
-    let path = std::path::Path::new(&runtime)
-        .join("hypr")
-        .join(signature)
-        .join(".socket2.sock");
-    path.exists().then_some(path)
-}
-
-fn session_idle() -> bool {
-    let Ok(session) = std::env::var("XDG_SESSION_ID") else {
-        return false;
-    };
-    let output = std::process::Command::new("loginctl")
-        .args([
-            "show-session",
-            &session,
-            "-p",
-            "IdleHint",
-            "-p",
-            "LockedHint",
-        ])
-        .output();
-    let Ok(output) = output else {
-        return false;
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
-    text.lines().any(|line| line.trim().ends_with("=yes"))
+fn is_lock_class(class: &str) -> bool {
+    matches!(class, "hyprlock" | "swaylock" | "gtklock")
 }

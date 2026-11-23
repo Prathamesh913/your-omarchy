@@ -377,6 +377,92 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
         }
     }
 
+    if let Some(flow) = &wrapped.longest_flow {
+        if flow.seconds >= 30 * 60 {
+            slides.push(Slide::Count {
+                value: flow.minutes(),
+                unit: "minutes".into(),
+                caption: format!(
+                    "your longest unbroken flow, mostly in {} on {}.",
+                    app_label(&flow.main_app),
+                    full_date(flow.date)
+                ),
+            });
+        }
+    }
+
+    if !wrapped.workspaces.is_empty() {
+        let rows = wrapped
+            .workspaces
+            .iter()
+            .take(5)
+            .map(|(workspace, seconds)| {
+                let role = wrapped
+                    .workspace_roles
+                    .iter()
+                    .find(|(name, _, _)| name == workspace)
+                    .map(|(_, app, _)| format!(" · mostly {}", app_label(app)))
+                    .unwrap_or_default();
+                (
+                    workspace_label(workspace),
+                    format!("{}{}", span_seconds(*seconds), role),
+                )
+            })
+            .collect();
+        slides.push(Slide::Rows {
+            headline: "Where you worked".into(),
+            caption: match wrapped.workspaces.first() {
+                Some((workspace, seconds)) => format!(
+                    "{} led with {}. The app that owned each desk is beside it.",
+                    workspace_label(workspace),
+                    span_seconds(*seconds)
+                ),
+                None => "Dwell time per workspace, and the app that owned it.".into(),
+            },
+            rows,
+        });
+    }
+
+    if wrapped.media_seconds >= 60 {
+        let mut rows: Vec<(String, String)> = wrapped
+            .media_artists
+            .iter()
+            .take(5)
+            .map(|(artist, seconds)| (artist.clone(), span_seconds(*seconds)))
+            .collect();
+        if rows.is_empty() {
+            rows = wrapped
+                .media_titles
+                .iter()
+                .take(5)
+                .map(|(title, seconds)| (title.clone(), span_seconds(*seconds)))
+                .collect();
+        }
+        if !rows.is_empty() {
+            let top = wrapped
+                .media_titles
+                .first()
+                .map(|(title, _)| title.clone())
+                .unwrap_or_default();
+            let caption = if top.is_empty() {
+                format!(
+                    "{} of music while you worked.",
+                    span_seconds(wrapped.media_seconds)
+                )
+            } else {
+                format!(
+                    "{} of music while you worked. Most played track: {top}.",
+                    span_seconds(wrapped.media_seconds)
+                )
+            };
+            slides.push(Slide::Rows {
+                headline: "The soundtrack".into(),
+                caption,
+                rows,
+            });
+        }
+    }
+
     if wrapped.git.commits > 0 {
         slides.push(Slide::Shipped {
             commits: wrapped.git.commits as u64,
@@ -389,6 +475,35 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
                 .collect(),
             languages: wrapped.git.languages.clone(),
             last: wrapped.git.last_commit.map(month_day).unwrap_or_default(),
+        });
+    }
+
+    if wrapped.git.added > 0 || wrapped.git.deleted > 0 {
+        let mut rows = vec![
+            ("Lines added".to_string(), thousands(wrapped.git.added)),
+            ("Lines removed".to_string(), thousands(wrapped.git.deleted)),
+        ];
+        let by_time = wrapped.git.by_time;
+        for (label, count) in [
+            ("Morning", by_time.morning),
+            ("Afternoon", by_time.afternoon),
+            ("Evening", by_time.evening),
+            ("Night", by_time.night),
+        ] {
+            if count > 0 {
+                rows.push((format!("{label} commits"), thousands(count as u64)));
+            }
+        }
+        let caption = match by_time.busiest() {
+            Some((window, count)) => {
+                format!("Most of your commits landed in the {window} ({count}).")
+            }
+            None => "Code churn across your authored commits.".into(),
+        };
+        slides.push(Slide::Rows {
+            headline: "The churn".into(),
+            caption,
+            rows,
         });
     }
 
@@ -631,6 +746,18 @@ pub fn app_label(class: &str) -> String {
     }
 }
 
+/// Hyprland workspace ids are "1", "2", "special", or a custom name.
+fn workspace_label(name: &str) -> String {
+    let name = name.trim();
+    if !name.is_empty() && name.chars().all(|ch| ch.is_ascii_digit()) {
+        format!("Workspace {name}")
+    } else if name.is_empty() {
+        "Unnamed workspace".into()
+    } else {
+        title_case(name)
+    }
+}
+
 fn thousands_signed(n: i64) -> String {
     if n >= 0 {
         thousands(n as u64)
@@ -688,6 +815,13 @@ mod tests {
         assert_eq!(app_label("Alacritty"), "Alacritty");
         assert_eq!(app_label("com.mitchellh.ghostty"), "Ghostty");
     }
+
+    #[test]
+    fn labels_workspaces() {
+        assert_eq!(workspace_label("1"), "Workspace 1");
+        assert_eq!(workspace_label("special"), "Special");
+        assert_eq!(workspace_label(""), "Unnamed workspace");
+    }
 }
 
 /// Weekly and monthly decks, read from the daily store. `year` keeps using `build`,
@@ -738,6 +872,79 @@ pub fn build_period(paths: &your_omarchy_core::Paths, period: Period, who: &str)
                 ),
             };
             slides.push(Slide::Apps { rows, caption });
+        }
+    }
+
+    if let Some(flow) = &summary.longest_flow {
+        if flow.seconds >= 30 * 60 {
+            slides.push(Slide::Count {
+                value: flow.minutes(),
+                unit: "minutes".into(),
+                caption: format!(
+                    "your longest unbroken flow this {noun}, mostly in {} on {}.",
+                    app_label(&flow.main_app),
+                    month_day(flow.date)
+                ),
+            });
+        }
+    }
+
+    if !summary.workspaces.is_empty() {
+        let rows = summary
+            .workspaces
+            .iter()
+            .take(5)
+            .map(|(workspace, seconds)| {
+                let role = summary
+                    .workspace_roles
+                    .iter()
+                    .find(|(name, _, _)| name == workspace)
+                    .map(|(_, app, _)| format!(" · mostly {}", app_label(app)))
+                    .unwrap_or_default();
+                (
+                    workspace_label(workspace),
+                    format!("{}{}", span_seconds(*seconds), role),
+                )
+            })
+            .collect();
+        slides.push(Slide::Rows {
+            headline: "Your workspaces".into(),
+            caption: match summary.top_workspace.as_ref() {
+                Some((workspace, seconds)) => format!(
+                    "{} led with {} — where the {noun}'s time went, desk by desk.",
+                    workspace_label(workspace),
+                    span_seconds(*seconds)
+                ),
+                None => format!("Where the {noun}'s time went, desk by desk."),
+            },
+            rows,
+        });
+    }
+
+    if summary.media_seconds >= 60 {
+        let mut rows: Vec<(String, String)> = summary
+            .media_artists
+            .iter()
+            .take(5)
+            .map(|(artist, seconds)| (artist.clone(), span_seconds(*seconds)))
+            .collect();
+        if rows.is_empty() {
+            rows = summary
+                .media_titles
+                .iter()
+                .take(5)
+                .map(|(title, seconds)| (title.clone(), span_seconds(*seconds)))
+                .collect();
+        }
+        if !rows.is_empty() {
+            slides.push(Slide::Rows {
+                headline: "The soundtrack".into(),
+                caption: format!(
+                    "{} of music this {noun}.",
+                    span_seconds(summary.media_seconds)
+                ),
+                rows,
+            });
         }
     }
 
@@ -838,6 +1045,14 @@ pub fn build_period(paths: &your_omarchy_core::Paths, period: Period, who: &str)
         rows: vec![
             ("Focused time".into(), focus_label(summary.focus_total)),
             ("Screen time".into(), span_minutes(summary.screen_minutes)),
+            (
+                "Deepest flow".into(),
+                summary
+                    .longest_flow
+                    .as_ref()
+                    .map(|flow| span_seconds(flow.seconds))
+                    .unwrap_or_else(|| "—".into()),
+            ),
             ("Commits".into(), thousands(summary.commits as u64)),
             ("Packages".into(), thousands(summary.installs as u64)),
         ],

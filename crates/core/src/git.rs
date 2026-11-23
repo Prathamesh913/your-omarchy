@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, Timelike};
 
 use crate::paths::Paths;
 
@@ -14,6 +14,43 @@ pub struct Repo {
     pub name: String,
     pub commits: usize,
     pub last_commit: Option<NaiveDate>,
+}
+
+/// Authored commits bucketed by the local hour they were written.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct TimeOfDay {
+    pub morning: usize,
+    pub afternoon: usize,
+    pub evening: usize,
+    pub night: usize,
+}
+
+impl TimeOfDay {
+    pub fn add(&mut self, hour: u32) {
+        match hour {
+            5..=11 => self.morning += 1,
+            12..=16 => self.afternoon += 1,
+            17..=21 => self.evening += 1,
+            _ => self.night += 1,
+        }
+    }
+
+    pub fn total(&self) -> usize {
+        self.morning + self.afternoon + self.evening + self.night
+    }
+
+    /// Label and count for the busiest window, or `None` when nothing landed.
+    pub fn busiest(&self) -> Option<(&'static str, usize)> {
+        [
+            ("morning", self.morning),
+            ("afternoon", self.afternoon),
+            ("evening", self.evening),
+            ("night", self.night),
+        ]
+        .into_iter()
+        .filter(|(_, count)| *count > 0)
+        .max_by_key(|(_, count)| *count)
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -25,6 +62,11 @@ pub struct Git {
     /// Extension -> files, most first.
     pub languages: Vec<(String, usize)>,
     pub last_commit: Option<NaiveDate>,
+    /// Lines added and deleted across authored commits.
+    pub added: u64,
+    pub deleted: u64,
+    /// When those commits happened, by local hour.
+    pub by_time: TimeOfDay,
 }
 
 const SKIP_DIRS: [&str; 7] = [
@@ -60,12 +102,32 @@ pub fn collect(paths: &Paths) -> Git {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
 
-        let commits = git_output(
+        let stamps = git_output(
             &repo,
-            &["log", "--format=%h", &format!("--author={author}")],
+            &["log", "--format=%aI", &format!("--author={author}")],
         )
-        .map(|out| out.lines().filter(|l| !l.trim().is_empty()).count())
-        .unwrap_or(0);
+        .unwrap_or_default();
+        let commits = stamps.lines().filter(|l| !l.trim().is_empty()).count();
+        for stamp in stamps.lines() {
+            if let Some(hour) = parse_hour(stamp) {
+                git.by_time.add(hour);
+            }
+        }
+
+        let shortstat = git_output(
+            &repo,
+            &[
+                "log",
+                "--shortstat",
+                "--format=",
+                &format!("--author={author}"),
+            ],
+        )
+        .unwrap_or_default();
+        let (added, deleted) = parse_shortstat(&shortstat);
+        git.added += added;
+        git.deleted += deleted;
+
         let last = git_output(&repo, &["log", "-1", "--format=%cs"])
             .and_then(|out| parse_date(out.lines().next().unwrap_or("")));
         if let Some(date) = last {
@@ -144,6 +206,39 @@ fn parse_date(value: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d").ok()
 }
 
+/// Git's `%aI` is an RFC 3339 stamp with the author's offset, so the hour here
+/// is the hour the author experienced.
+fn parse_hour(value: &str) -> Option<u32> {
+    chrono::DateTime::parse_from_rfc3339(value.trim())
+        .ok()
+        .map(|stamp| stamp.hour())
+}
+
+/// ` 2 files changed, 12 insertions(+), 3 deletions(-)` -> (12, 3).
+fn parse_shortstat(output: &str) -> (u64, u64) {
+    let mut added = 0;
+    let mut deleted = 0;
+    for line in output.lines() {
+        if !line.contains("changed") {
+            continue;
+        }
+        added += number_before(line, "insertion");
+        deleted += number_before(line, "deletion");
+    }
+    (added, deleted)
+}
+
+fn number_before(line: &str, marker: &str) -> u64 {
+    let Some(index) = line.find(marker) else {
+        return 0;
+    };
+    line[..index]
+        .split(|ch: char| !ch.is_ascii_digit())
+        .rfind(|part| !part.is_empty())
+        .and_then(|part| part.parse().ok())
+        .unwrap_or(0)
+}
+
 fn count_languages(root: &Path) -> Vec<(String, usize)> {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     walk(root, 0, &mut counts);
@@ -199,5 +294,30 @@ mod tests {
         assert_eq!(languages[1], ("ts".to_string(), 1));
         assert_eq!(languages.len(), 2);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn parses_churn_from_shortstat() {
+        assert_eq!(
+            parse_shortstat(" 2 files changed, 12 insertions(+), 3 deletions(-)\n"),
+            (12, 3)
+        );
+        assert_eq!(parse_shortstat(" 1 file changed, 1 insertion(+)\n"), (1, 0));
+        assert_eq!(parse_shortstat(" 1 file changed, 4 deletions(-)\n"), (0, 4));
+        assert_eq!(parse_shortstat("nothing here\n"), (0, 0));
+    }
+
+    #[test]
+    fn buckets_commits_by_time_of_day() {
+        let mut by_time = TimeOfDay::default();
+        for hour in [6, 9, 13, 16, 19, 21, 23, 2] {
+            by_time.add(hour);
+        }
+        assert_eq!(by_time.morning, 2);
+        assert_eq!(by_time.afternoon, 2);
+        assert_eq!(by_time.evening, 2);
+        assert_eq!(by_time.night, 2);
+        assert_eq!(by_time.total(), 8);
+        assert_eq!(parse_hour("2026-11-22T19:45:00+05:30"), Some(19));
     }
 }
