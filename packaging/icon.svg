@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <title>Your Omarchy</title>
-  <desc>App icon for Your Omarchy (Omarchy Wrapped): A celebratory glowing wrapped ribbon looping around a terminal activity card.</desc>
+  <desc>App icon for Your Omarchy (Omarchy Wrapped): A modern terminal story deck with activity heatmap and productivity wave.</desc>
   <defs>
     <!-- Background squircle gradient -->
     <linearGradient id="bgGrad" x1="0" y1="0" x2="0" y2="1">
@@ -11,162 +11,158 @@
 
     <!-- Squircle border highlight -->
     <linearGradient id="borderGrad" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#7d82d9" stop-opacity="0.65"/>
-      <stop offset="40%" stop-color="#3b497a" stop-opacity="0.35"/>
+      <stop offset="0%" stop-color="#7d82d9" stop-opacity="0.7"/>
+      <stop offset="45%" stop-color="#3b497a" stop-opacity="0.35"/>
       <stop offset="100%" stop-color="#11162e" stop-opacity="0.8"/>
     </linearGradient>
 
     <!-- Ambient luminous core -->
-    <radialGradient id="ambientGlow" cx="50%" cy="46%" r="48%">
-      <stop offset="0%" stop-color="#7d82d9" stop-opacity="0.32"/>
-      <stop offset="45%" stop-color="#a855f7" stop-opacity="0.14"/>
+    <radialGradient id="ambientGlow" cx="50%" cy="50%" r="45%">
+      <stop offset="0%" stop-color="#7d82d9" stop-opacity="0.28"/>
+      <stop offset="50%" stop-color="#a855f7" stop-opacity="0.10"/>
       <stop offset="100%" stop-color="#040714" stop-opacity="0"/>
     </radialGradient>
 
-    <!-- Card background -->
-    <linearGradient id="cardBg" x1="0" y1="0" x2="0.4" y2="1">
+    <!-- Background peek card -->
+    <linearGradient id="peekCardBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#222c54"/>
+      <stop offset="100%" stop-color="#121832"/>
+    </linearGradient>
+
+    <!-- Main Card background -->
+    <linearGradient id="cardBg" x1="0" y1="0" x2="0.3" y2="1">
       <stop offset="0%" stop-color="#121830"/>
       <stop offset="100%" stop-color="#080c1a"/>
     </linearGradient>
 
-    <!-- Card border -->
+    <!-- Main Card border -->
     <linearGradient id="cardBorder" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#364578"/>
-      <stop offset="100%" stop-color="#18203c"/>
+      <stop offset="0%" stop-color="#3c4d84"/>
+      <stop offset="50%" stop-color="#253158"/>
+      <stop offset="100%" stop-color="#151b34"/>
     </linearGradient>
 
-    <!-- Primary Ribbon Gradient (Vibrant Wrapped Spectrum) -->
-    <linearGradient id="ribbonFront" x1="0%" y1="100%" x2="100%" y2="0%">
+    <!-- Trend Wave Gradient -->
+    <linearGradient id="waveGrad" x1="0%" y1="0%" x2="100%" y2="0%">
       <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="30%" stop-color="#7d82d9"/>
-      <stop offset="65%" stop-color="#a855f7"/>
-      <stop offset="100%" stop-color="#f43f5e"/>
-    </linearGradient>
-
-    <!-- Ribbon Under-loop (Shaded 3D depth) -->
-    <linearGradient id="ribbonBack" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#192350"/>
-      <stop offset="50%" stop-color="#342460"/>
-      <stop offset="100%" stop-color="#4f183e"/>
+      <stop offset="50%" stop-color="#7d82d9"/>
+      <stop offset="100%" stop-color="#bb9af7"/>
     </linearGradient>
 
     <!-- Gold Celebration Star Gradient -->
     <linearGradient id="goldStar" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#ffffff"/>
-      <stop offset="35%" stop-color="#fef08a"/>
-      <stop offset="70%" stop-color="#eab308"/>
-      <stop offset="100%" stop-color="#ca8a04"/>
+      <stop offset="40%" stop-color="#fde047"/>
+      <stop offset="100%" stop-color="#eab308"/>
     </linearGradient>
 
-    <!-- Drop Shadows for 3D realism -->
-    <filter id="cardDropShadow" x="-15%" y="-15%" width="130%" height="135%">
-      <feDropShadow dx="0" dy="16" stdDeviation="18" flood-color="#010308" flood-opacity="0.8"/>
-    </filter>
-
-    <filter id="ribbonGlow" x="-25%" y="-25%" width="150%" height="150%">
-      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#7d82d9" flood-opacity="0.45"/>
+    <!-- Drop Shadows -->
+    <filter id="deckShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#010308" flood-opacity="0.85"/>
     </filter>
 
     <filter id="starGlow" x="-30%" y="-30%" width="160%" height="160%">
-      <feDropShadow dx="0" dy="0" stdDeviation="8" flood-color="#facc15" flood-opacity="0.75"/>
+      <feDropShadow dx="0" dy="0" stdDeviation="6" flood-color="#facc15" flood-opacity="0.7"/>
     </filter>
   </defs>
 
-  <!-- Squircle Base Container (Omarchy Squircle Geometry) -->
+  <!-- Squircle Base Canvas -->
   <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bgGrad)" stroke="url(#borderGrad)" stroke-width="4"/>
 
-  <!-- Ambient Backdrop Glow -->
-  <circle cx="256" cy="246" r="200" fill="url(#ambientGlow)"/>
+  <!-- Ambient Glow -->
+  <circle cx="256" cy="256" r="200" fill="url(#ambientGlow)"/>
 
-  <!-- Under-ribbon Segments (Woven Behind the Window) -->
-  <g opacity="0.95">
-    <!-- Top-Right Loop Reaching Behind -->
-    <path d="M 324 148 C 380 114, 432 152, 412 228 C 400 264, 368 288, 332 300" 
-          fill="none" stroke="url(#ribbonBack)" stroke-width="46" stroke-linecap="round"/>
-    <!-- Bottom-Left Loop Reaching Behind -->
-    <path d="M 188 364 C 124 388, 80 348, 100 274 C 112 232, 144 208, 184 196" 
-          fill="none" stroke="url(#ribbonBack)" stroke-width="46" stroke-linecap="round"/>
-  </g>
+  <!-- Story Deck Cards Group -->
+  <g filter="url(#deckShadow)">
+    <!-- Back Deck Card 1 (peeking behind top-right) -->
+    <rect x="96" y="72" width="320" height="320" rx="24" fill="url(#peekCardBg)" stroke="#2a3766" stroke-width="2" opacity="0.65" transform="rotate(3.5 256 256)"/>
 
-  <!-- Central Terminal Deck / Window (Floating with depth) -->
-  <g filter="url(#cardDropShadow)">
-    <rect x="88" y="112" width="336" height="284" rx="24" fill="url(#cardBg)" stroke="url(#cardBorder)" stroke-width="3"/>
+    <!-- Main Front Deck Window Card -->
+    <rect x="72" y="88" width="368" height="336" rx="26" fill="url(#cardBg)" stroke="url(#cardBorder)" stroke-width="3"/>
+
+    <!-- Window Title Bar -->
+    <line x1="72" y1="142" x2="440" y2="142" stroke="#1c2544" stroke-width="2"/>
     
-    <!-- Window Header & Controls -->
-    <line x1="88" y1="160" x2="424" y2="160" stroke="#1c2544" stroke-width="2"/>
-    <circle cx="120" cy="136" r="6.5" fill="#ed5b5a"/>
-    <circle cx="142" cy="136" r="6.5" fill="#e9bb4f"/>
-    <circle cx="164" cy="136" r="6.5" fill="#92a593"/>
-    <rect x="204" y="130" width="104" height="12" rx="6" fill="#1a2342"/>
+    <!-- Window Control Jewels -->
+    <circle cx="106" cy="115" r="7" fill="#ed5b5a"/>
+    <circle cx="130" cy="115" r="7" fill="#e9bb4f"/>
+    <circle cx="154" cy="115" r="7" fill="#92a593"/>
+
+    <!-- Header Tab / Pill -->
+    <rect x="194" y="108" width="124" height="14" rx="7" fill="#1a2342"/>
+
+    <!-- Top-Right Milestone Star on Card -->
+    <g transform="translate(406, 115)" filter="url(#starGlow)">
+      <path d="M 0 -13 Q 0 0, 13 0 Q 0 0, 0 13 Q 0 0, -13 0 Q 0 0, 0 -13 Z" fill="url(#goldStar)"/>
+      <circle cx="0" cy="0" r="2.8" fill="#ffffff"/>
+    </g>
 
     <!-- Terminal Command Line & Prompt -->
-    <g transform="translate(120, 186)">
-      <path d="M 0 0 L 14 11 L 0 22" fill="none" stroke="#7d82d9" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-      <line x1="24" y1="22" x2="52" y2="22" stroke="#38bdf8" stroke-width="4" stroke-linecap="round"/>
+    <g transform="translate(104, 168)">
+      <!-- Prompt glyph > -->
+      <path d="M 0 0 L 16 12 L 0 24" fill="none" stroke="#7d82d9" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <!-- App Name / Command Bar: your-omarchy -->
+      <rect x="28" y="4" width="130" height="16" rx="8" fill="#1e294d"/>
+      <!-- Blinking Cursor -->
+      <rect x="168" y="3" width="10" height="18" rx="3" fill="#38bdf8"/>
     </g>
 
-    <!-- Activity Heatmap Matrix (Yearly Commit & App Blocks) -->
-    <g transform="translate(120, 238)">
-      <!-- Col 1 -->
-      <rect x="0" y="0" width="18" height="18" rx="4.5" fill="#192345"/>
-      <rect x="0" y="26" width="18" height="18" rx="4.5" fill="#263668"/>
-      <rect x="0" y="52" width="18" height="18" rx="4.5" fill="#7d82d9"/>
-      <rect x="0" y="78" width="18" height="18" rx="4.5" fill="#192345"/>
+    <!-- Activity Heatmap Grid (Yearly Commits & Sessions) -->
+    <g transform="translate(104, 222)">
+      <!-- Row 1 -->
+      <rect x="0"   y="0" width="22" height="22" rx="5" fill="#192345"/>
+      <rect x="30"  y="0" width="22" height="22" rx="5" fill="#263668"/>
+      <rect x="60"  y="0" width="22" height="22" rx="5" fill="#7d82d9"/>
+      <rect x="90"  y="0" width="22" height="22" rx="5" fill="#192345"/>
+      <rect x="120" y="0" width="22" height="22" rx="5" fill="#38bdf8"/>
+      <rect x="150" y="0" width="22" height="22" rx="5" fill="#a855f7"/>
 
-      <!-- Col 2 -->
-      <rect x="26" y="0" width="18" height="18" rx="4.5" fill="#263668"/>
-      <rect x="26" y="26" width="18" height="18" rx="4.5" fill="#7d82d9"/>
-      <rect x="26" y="52" width="18" height="18" rx="4.5" fill="#a855f7"/>
-      <rect x="26" y="78" width="18" height="18" rx="4.5" fill="#38bdf8"/>
+      <!-- Row 2 -->
+      <rect x="0"   y="30" width="22" height="22" rx="5" fill="#263668"/>
+      <rect x="30"  y="30" width="22" height="22" rx="5" fill="#7d82d9"/>
+      <rect x="60"  y="30" width="22" height="22" rx="5" fill="#a855f7"/>
+      <rect x="90"  y="30" width="22" height="22" rx="5" fill="#38bdf8"/>
+      <rect x="120" y="30" width="22" height="22" rx="5" fill="#f43f5e"/>
+      <rect x="150" y="30" width="22" height="22" rx="5" fill="#fde047"/>
 
-      <!-- Col 3 -->
-      <rect x="52" y="0" width="18" height="18" rx="4.5" fill="#192345"/>
-      <rect x="52" y="26" width="18" height="18" rx="4.5" fill="#38bdf8"/>
-      <rect x="52" y="52" width="18" height="18" rx="4.5" fill="#f43f5e"/>
-      <rect x="52" y="78" width="18" height="18" rx="4.5" fill="#a855f7"/>
-
-      <!-- Col 4 -->
-      <rect x="78" y="0" width="18" height="18" rx="4.5" fill="#7d82d9"/>
-      <rect x="78" y="26" width="18" height="18" rx="4.5" fill="#a855f7"/>
-      <rect x="78" y="52" width="18" height="18" rx="4.5" fill="#fde047"/>
-      <rect x="78" y="78" width="18" height="18" rx="4.5" fill="#7d82d9"/>
+      <!-- Row 3 -->
+      <rect x="0"   y="60" width="22" height="22" rx="5" fill="#192345"/>
+      <rect x="30"  y="60" width="22" height="22" rx="5" fill="#38bdf8"/>
+      <rect x="60"  y="60" width="22" height="22" rx="5" fill="#f43f5e"/>
+      <rect x="90"  y="60" width="22" height="22" rx="5" fill="#a855f7"/>
+      <rect x="120" y="60" width="22" height="22" rx="5" fill="#7d82d9"/>
+      <rect x="150" y="60" width="22" height="22" rx="5" fill="#263668"/>
     </g>
 
-    <!-- Productivity / Stats Trend Wave -->
-    <path d="M 252 328 Q 284 294, 314 312 T 378 266" fill="none" stroke="#38bdf8" stroke-width="4.5" stroke-linecap="round" opacity="0.9"/>
-    <circle cx="378" cy="266" r="5" fill="#fde047"/>
-  </g>
+    <!-- Productivity Flow Waveform & Trend Graph -->
+    <g transform="translate(300, 222)">
+      <!-- Wave backdrop glow / area -->
+      <path d="M 0 74 C 20 40, 45 80, 70 28 C 88 -8, 105 18, 118 6" 
+            fill="none" stroke="url(#waveGrad)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+      <!-- Baseline axis -->
+      <line x1="0" y1="82" x2="118" y2="82" stroke="#1c2544" stroke-width="2.5" stroke-linecap="round"/>
 
-  <!-- Front Festive Ribbon (Dynamic 3D Wrap across the foreground) -->
-  <g filter="url(#ribbonGlow)">
-    <!-- Main Sweeping Wrap -->
-    <path d="M 94 374 C 126 330, 180 276, 252 246 C 322 216, 386 172, 418 132" 
-          fill="none" stroke="url(#ribbonFront)" stroke-width="44" stroke-linecap="round"/>
+      <!-- Peak Metric Nodes -->
+      <circle cx="70" cy="28" r="5.5" fill="#38bdf8" stroke="#121830" stroke-width="2"/>
+      <circle cx="118" cy="6" r="6.5" fill="#fde047" stroke="#121830" stroke-width="2"/>
+    </g>
 
-    <!-- Ribbon Lustre / Highlight Spine -->
-    <path d="M 96 372 C 128 328, 182 274, 252 244 C 322 214, 384 170, 416 130" 
-          fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" opacity="0.6"/>
+    <!-- Bottom Metrics / Timeline Rewind Bar -->
+    <g transform="translate(104, 342)">
+      <!-- Track bar -->
+      <rect x="0" y="0" width="304" height="12" rx="6" fill="#161e38"/>
+      <!-- Active progress segment 1 (Terminal / Code) -->
+      <rect x="0" y="0" width="124" height="12" rx="6" fill="#7d82d9"/>
+      <!-- Active progress segment 2 (Flow sessions) -->
+      <rect x="130" y="0" width="86" height="12" rx="6" fill="#38bdf8"/>
+      <!-- Active progress segment 3 (Media vibes) -->
+      <rect x="222" y="0" width="52" height="12" rx="6" fill="#bb9af7"/>
+    </g>
 
-    <!-- Bottom Ribbon Tail & Curl -->
-    <path d="M 94 374 C 76 398, 72 424, 100 436 C 132 448, 176 420, 196 392" 
-          fill="none" stroke="url(#ribbonFront)" stroke-width="38" stroke-linecap="round"/>
-
-    <!-- Top Ribbon Knot / Arch Loop -->
-    <path d="M 418 132 C 444 104, 456 72, 424 62 C 392 52, 348 84, 334 116" 
-          fill="none" stroke="url(#ribbonFront)" stroke-width="36" stroke-linecap="round"/>
-  </g>
-
-  <!-- Milestone Celebration Gold Sparkle Star -->
-  <g transform="translate(422, 68)" filter="url(#starGlow)">
-    <path d="M 0 -26 Q 0 0, 26 0 Q 0 0, 0 26 Q 0 0, -26 0 Q 0 0, 0 -26 Z" fill="url(#goldStar)"/>
-    <circle cx="0" cy="0" r="5.5" fill="#ffffff"/>
-  </g>
-
-  <!-- Ambient Secondary Sparkles -->
-  <g transform="translate(74, 324) scale(0.65)" opacity="0.9" filter="url(#starGlow)">
-    <path d="M 0 -22 Q 0 0, 22 0 Q 0 0, 0 22 Q 0 0, -22 0 Q 0 0, 0 -22 Z" fill="url(#goldStar)"/>
-  </g>
-  <g transform="translate(352, 388) scale(0.45)" opacity="0.75" filter="url(#starGlow)">
-    <path d="M 0 -20 Q 0 0, 20 0 Q 0 0, 0 20 Q 0 0, -20 0 Q 0 0, 0 -20 Z" fill="url(#goldStar)"/>
+    <!-- Sparkline Accent Dots -->
+    <circle cx="104" cy="382" r="3.5" fill="#7d82d9"/>
+    <circle cx="124" cy="382" r="3.5" fill="#38bdf8"/>
+    <circle cx="144" cy="382" r="3.5" fill="#bb9af7"/>
+    <line x1="168" y1="382" x2="240" y2="382" stroke="#1e294d" stroke-width="3" stroke-linecap="round"/>
   </g>
 </svg>
