@@ -27,12 +27,32 @@ fn main() {
         return;
     }
 
+    let palette = theme::Palette::load(&paths);
+    let windowed = args.iter().any(|arg| arg == "--windowed");
+    let requested_terminal = args.iter().any(|arg| arg == "--cli" || arg == "--tui");
+    let headless = !wayland_available();
+    let terminal_mode = requested_terminal || headless;
+    let start = args
+        .windows(2)
+        .find(|pair| pair[0] == "--slide")
+        .and_then(|pair| pair[1].parse::<usize>().ok())
+        .map(|slide| slide.saturating_sub(1))
+        .unwrap_or(0);
+
     let store = Store::discover();
     let wants_setup = command == Some("setup");
     let first_run = command.is_none() && !store.onboarded();
     if wants_setup || first_run {
-        let palette = theme::Palette::load(&paths);
-        run_onboarding(paths.clone(), palette);
+        if headless {
+            if !requested_terminal {
+                announce_terminal_fallback();
+            }
+            let wrapped = Wrapped::load(&paths);
+            let slides = slides::build(&wrapped, &paths);
+            run_tui(slides, &palette, start);
+        } else {
+            run_onboarding(paths.clone(), palette);
+        }
         return;
     }
 
@@ -41,16 +61,6 @@ fn main() {
         print!("{}", cli::run_backfill(&paths, &store));
         return;
     }
-
-    let palette = theme::Palette::load(&paths);
-    let windowed = args.iter().any(|arg| arg == "--windowed");
-    let terminal_mode = args.iter().any(|arg| arg == "--cli" || arg == "--tui");
-    let start = args
-        .windows(2)
-        .find(|pair| pair[0] == "--slide")
-        .and_then(|pair| pair[1].parse::<usize>().ok())
-        .map(|slide| slide.saturating_sub(1))
-        .unwrap_or(0);
 
     if command == Some("tui") {
         let kind = args.get(2).map(String::as_str).unwrap_or("year");
@@ -157,6 +167,9 @@ fn main() {
             }
         };
         if terminal_mode {
+            if headless && !requested_terminal {
+                announce_terminal_fallback();
+            }
             let slides = match period {
                 Some(period) => slides::build_period(&paths, period, &slides::user_name()),
                 None => {
@@ -223,6 +236,9 @@ fn main() {
     }
 
     if terminal_mode {
+        if headless && !requested_terminal {
+            announce_terminal_fallback();
+        }
         let wrapped = Wrapped::load(&paths);
         let slides = slides::build(&wrapped, &paths);
         run_tui(slides, &palette, start);
@@ -239,6 +255,39 @@ fn main() {
             Some(export::bundle_year(&wrapped, &deck_palette)),
         )
     });
+}
+
+fn announce_terminal_fallback() {
+    eprintln!(
+        "your-omarchy: no Wayland display detected ($WAYLAND_DISPLAY unset); \
+         running in terminal mode."
+    );
+}
+
+/// GPUI needs a compositor. Check for a Wayland display, and under SSH make
+/// sure the advertised socket actually exists before trying to open a window.
+fn wayland_available() -> bool {
+    let Ok(display) = std::env::var("WAYLAND_DISPLAY") else {
+        return false;
+    };
+    if display.trim().is_empty() {
+        return false;
+    }
+
+    let ssh = std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some();
+    if !ssh {
+        return true;
+    }
+
+    let display = std::path::PathBuf::from(display);
+    let socket = if display.is_absolute() {
+        display
+    } else if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+        std::path::PathBuf::from(runtime).join(display)
+    } else {
+        return false;
+    };
+    socket.exists()
 }
 
 fn run_tui(slides: Vec<Slide>, palette: &theme::Palette, start: usize) {

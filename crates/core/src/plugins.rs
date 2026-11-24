@@ -105,9 +105,61 @@ struct Manifest {
     description: Option<String>,
 }
 
+/// Names that count as "this machine's author". Nothing is hardcoded: the login
+/// user, the home directory name and the git identity are all read from the
+/// machine, so forks and renamed checkouts keep working.
+fn local_identities(paths: &Paths) -> Vec<String> {
+    let mut identities = Vec::new();
+    for key in ["USER", "LOGNAME"] {
+        if let Ok(value) = std::env::var(key) {
+            identities.push(value);
+        }
+    }
+    if let Some(name) = paths.home.file_name() {
+        identities.push(name.to_string_lossy().to_string());
+    }
+    if let Ok(output) = Command::new("git")
+        .args(["config", "--global", "user.name"])
+        .output()
+    {
+        if output.status.success() {
+            let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !name.is_empty() {
+                identities.push(name);
+            }
+        }
+    }
+    identities.retain(|identity| !identity.trim().is_empty());
+    identities
+}
+
+/// A plugin counts as locally authored when it is linked into the plugins
+/// directory (`omarchy dev link`) or when its manifest names this user.
+fn is_authored(folder: &Path, author: &str, id: &str, identities: &[String]) -> bool {
+    if folder
+        .symlink_metadata()
+        .map(|meta| meta.is_symlink())
+        .unwrap_or(false)
+    {
+        return true;
+    }
+
+    let author = author.trim().to_lowercase();
+    let id = id.to_lowercase();
+    identities.iter().any(|identity| {
+        let identity = identity.trim().to_lowercase();
+        // Short logins would match almost any manifest.
+        if identity.chars().count() < 3 {
+            return false;
+        }
+        (!author.is_empty() && author.contains(&identity)) || id.contains(&identity)
+    })
+}
+
 pub fn collect(paths: &Paths) -> Plugins {
     let dir = paths.plugins_dir();
     let mut all = Vec::new();
+    let identities = local_identities(paths);
 
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return Plugins::default();
@@ -128,7 +180,7 @@ pub fn collect(paths: &Paths) -> Plugins {
             .unwrap_or_default();
         let author = manifest.author.unwrap_or_default();
         let id = manifest.id.unwrap_or_else(|| folder_name.clone());
-        let authored = author.to_lowercase().contains("prathamesh") || id.contains("prathamesh913");
+        let authored = is_authored(&folder, &author, &id, &identities);
 
         all.push(Plugin {
             name: manifest.name.unwrap_or(folder_name),
@@ -265,34 +317,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ranks_authored_plugins() {
+    fn matches_authored_plugins_by_local_identity() {
+        let identities = vec!["alice".to_string()];
+        let folder = Path::new("/nonexistent/plugin");
+
+        assert!(is_authored(folder, "Alice", "example", &identities));
+        assert!(is_authored(folder, "", "com.alice.example", &identities));
+        assert!(!is_authored(folder, "Bob", "com.bob.example", &identities));
+        assert!(!is_authored(folder, "", "example", &[]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ranks_symlinked_authored_plugins() {
+        use std::os::unix::fs::symlink;
+
         let home = std::env::temp_dir().join(format!("wrapped-plugins-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let paths = Paths::at(&home);
+        std::fs::create_dir_all(paths.plugins_dir()).unwrap();
 
-        for (folder, author) in [
-            ("omasot", "kamal"),
-            ("io.github.prathamesh913.netintel", "Prathamesh"),
-            ("omaconnect", "Jitendra"),
-        ] {
+        for folder in ["example-one", "example-two"] {
             let path = paths.plugins_dir().join(folder);
             std::fs::create_dir_all(&path).unwrap();
             std::fs::write(
                 path.join("manifest.json"),
-                format!(
-                    r#"{{"id":"{folder}","name":"{folder}","version":"1.0.0","author":"{author}"}}"#
-                ),
+                format!(r#"{{"id":"{folder}","name":"{folder}","version":"1.0.0","author":""}}"#),
             )
             .unwrap();
         }
 
+        // `omarchy dev link` leaves a symlink in the plugins directory.
+        let checkout = home.join("checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        std::fs::write(
+            checkout.join("manifest.json"),
+            r#"{"id":"local-dev","name":"local-dev","version":"0.1.0","author":"Elsewhere"}"#,
+        )
+        .unwrap();
+        symlink(&checkout, paths.plugins_dir().join("local-dev")).unwrap();
+
         let plugins = collect(&paths);
         assert_eq!(plugins.all.len(), 3);
         assert_eq!(plugins.authored.len(), 1);
-        assert_eq!(
-            plugins.first_authored().unwrap().name,
-            "io.github.prathamesh913.netintel"
-        );
+        assert_eq!(plugins.first_authored().unwrap().name, "local-dev");
         let _ = std::fs::remove_dir_all(&home);
     }
 
