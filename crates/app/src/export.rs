@@ -231,16 +231,27 @@ fn export_dir() -> PathBuf {
     home.join("Pictures").join("your-omarchy")
 }
 
+/// Whether `wl-copy` is available, so the deck can advertise the fallback
+/// before the user clicks Copy.
+pub fn clipboard_ready() -> bool {
+    which("wl-copy")
+}
+
 /// Copy through `wl-copy`. Raster shapes go as PNG when `rsvg-convert` can make
-/// one; otherwise the SVG markup itself lands on the clipboard.
+/// one; otherwise the SVG markup itself lands on the clipboard. When `wl-copy`
+/// is missing the card is written to `~/Pictures` instead and the user gets a
+/// desktop notification.
 pub fn copy(bundle: &ShareBundle, format: Format) -> Result<String, String> {
     let content = bundle
         .card(format)
         .ok_or_else(|| format!("{} card is not rendered", format.label()))?;
 
     if format == Format::Terminal {
-        copy_text(content)?;
-        return Ok(format!("Copied {} text to the clipboard.", format.label()));
+        if copy_text(content).is_ok() {
+            return Ok(format!("Copied {} text to the clipboard.", format.label()));
+        }
+        let path = save_fallback(content, "txt")?;
+        return Ok(saved_message(&path));
     }
 
     let (width, height) = format.dimensions().unwrap_or((W, H));
@@ -271,18 +282,73 @@ pub fn copy(bundle: &ShareBundle, format: Format) -> Result<String, String> {
             "Copied {} as PNG to the clipboard.",
             format.label()
         ))
+    } else if !rasterized && copy_text(content).is_ok() {
+        Ok(format!(
+            "Copied {} SVG markup to the clipboard (PNG needs rsvg-convert).",
+            format.label()
+        ))
+    } else if rasterized {
+        // `wl-copy` refused the PNG: keep the raster the user asked for.
+        match std::fs::read(&png_path) {
+            Ok(bytes) => save_fallback_bytes(&bytes, "png").map(|path| saved_message(&path)),
+            Err(_) => save_fallback(content, "svg").map(|path| saved_message(&path)),
+        }
     } else {
-        copy_text(content).map(|_| {
-            format!(
-                "Copied {} SVG markup to the clipboard (PNG needs rsvg-convert).",
-                format.label()
-            )
-        })
+        save_fallback(content, "svg").map(|path| saved_message(&path))
     };
 
     let _ = std::fs::remove_file(&svg_path);
     let _ = std::fs::remove_file(&png_path);
     result
+}
+
+fn saved_message(path: &Path) -> String {
+    format!("Saved to {} (wl-copy missing)", short_path(path))
+}
+
+/// `~/Pictures/omarchy-wrapped-2026.png` reads better than a temp path.
+fn short_path(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    format!("~/Pictures/{name}")
+}
+
+fn save_fallback(content: &str, extension: &str) -> Result<PathBuf, String> {
+    save_fallback_bytes(content.as_bytes(), extension)
+}
+
+fn save_fallback_bytes(content: &[u8], extension: &str) -> Result<PathBuf, String> {
+    let path = pictures_file(extension)?;
+    std::fs::write(&path, content).map_err(|error| error.to_string())?;
+    notify(&format!(
+        "Card saved to {} (wl-copy not installed)",
+        short_path(&path)
+    ));
+    Ok(path)
+}
+
+fn pictures_file(extension: &str) -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = home.join("Pictures");
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let year = Local::now().year();
+    Ok(dir.join(format!("omarchy-wrapped-{year}.{extension}")))
+}
+
+fn notify(message: &str) {
+    let _ = Command::new("notify-send")
+        .args(["Your Omarchy", message])
+        .status();
+}
+
+fn which(tool: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(tool).is_file()))
+        .unwrap_or(false)
 }
 
 fn copy_text(content: &str) -> Result<(), String> {
@@ -765,5 +831,13 @@ mod tests {
     fn file_names_drop_spaces_and_punctuation() {
         assert_eq!(sanitize("W47 · Nov"), "W47---Nov");
         assert_eq!(sanitize("2026"), "2026");
+    }
+
+    #[test]
+    fn clipboard_fallbacks_read_from_pictures() {
+        assert_eq!(
+            short_path(Path::new("/home/u/Pictures/omarchy-wrapped-2026.png")),
+            "~/Pictures/omarchy-wrapped-2026.png"
+        );
     }
 }

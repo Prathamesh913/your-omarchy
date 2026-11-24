@@ -444,11 +444,56 @@ pub fn evaluate(signals: &Signals) -> ArchetypeProfile {
     });
     let archetype = ranked[0];
 
+    // A machine provisioned minutes ago has no personality to read yet. Say so
+    // plainly instead of pretending the absence of data is a lifestyle.
+    let (criteria, signature) = if freshly_provisioned(signals) {
+        (
+            fresh_criteria(signals),
+            "Every wrapped starts with a freshly wiped disk. Yours is still being written."
+                .to_string(),
+        )
+    } else {
+        (
+            archetype.explain(signals),
+            archetype.signature().to_string(),
+        )
+    };
+
     ArchetypeProfile {
         archetype,
-        criteria: archetype.explain(signals),
-        signature: archetype.signature().to_string(),
+        criteria,
+        signature,
     }
+}
+
+/// True when there is genuinely nothing to read: no habits, no focus, no
+/// commits and almost no tracked screen time.
+fn freshly_provisioned(signals: &Signals) -> bool {
+    signals.days < 2
+        && signals.focus_seconds < 30 * 60
+        && signals.screen_minutes < 30
+        && signals.commits == 0
+        && signals.agent_tokens == 0
+        && signals.shell_commands == 0
+        && signals.top_focus_share == 0.0
+        && signals.binds.unwrap_or(0) < 12
+        && signals.themes.unwrap_or(0) < 2
+        && signals.packages.unwrap_or(0) < 800
+}
+
+fn fresh_criteria(signals: &Signals) -> Vec<String> {
+    let screen = if signals.screen_minutes > 0 {
+        format!("{} minutes", signals.screen_minutes)
+    } else {
+        "no measurable screen time yet".to_string()
+    };
+    vec![
+        "Freshly provisioned: the tracker has not had a full day to fill its first rollup."
+            .to_string(),
+        format!("So far it has recorded {screen}. The first real patterns need ordinary use."),
+        "Come back after a few working days and this readout will have something to argue about."
+            .to_string(),
+    ]
 }
 
 #[cfg(test)]
@@ -528,6 +573,22 @@ mod tests {
         let profile = evaluate(&Signals::default());
         assert_eq!(profile.criteria.len(), 3);
         assert!(profile.criteria.iter().all(|line| !line.is_empty()));
+    }
+
+    #[test]
+    fn a_brand_new_machine_acknowledges_the_fresh_install() {
+        let profile = evaluate(&Signals {
+            days: 1,
+            screen_minutes: 8,
+            ..Default::default()
+        });
+        assert_eq!(profile.criteria.len(), 3);
+        assert!(profile.criteria[0].to_lowercase().contains("fresh"));
+        assert!(profile.criteria[1].contains("8 minutes"));
+        assert!(profile
+            .signature
+            .to_lowercase()
+            .contains("still being written"));
     }
 
     #[test]

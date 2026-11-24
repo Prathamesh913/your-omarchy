@@ -93,12 +93,29 @@ pub fn doctor(paths: &Paths, wrapped: &Wrapped, store: &Store) -> String {
     ));
 
     out.push_str("\nOptional tools\n");
-    for tool in ["git", "fc-list", "rsvg-convert", "notify-send", "systemctl"] {
-        out.push_str(&format!(
-            "  {:<18}{}\n",
-            tool,
-            if which(tool) { "ok" } else { "missing" }
-        ));
+    for (tool, hint) in [
+        ("git", None),
+        ("fc-list", None),
+        (
+            "wl-copy",
+            Some("install wl-clipboard for clipboard copying"),
+        ),
+        (
+            "rsvg-convert",
+            Some("install librsvg for PNG image exporting"),
+        ),
+        ("notify-send", None),
+        ("systemctl", None),
+    ] {
+        let status = if which(tool) {
+            "ok".to_string()
+        } else {
+            match hint {
+                Some(hint) => format!("missing ({hint})"),
+                None => "missing".to_string(),
+            }
+        };
+        out.push_str(&format!("  {:<18}{}\n", tool, status));
     }
 
     out.push_str("\nSettings\n");

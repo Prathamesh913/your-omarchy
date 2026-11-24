@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use crate::paths::Paths;
 
@@ -52,19 +53,175 @@ pub fn collect(paths: &Paths) -> System {
     }
 }
 
+/// A single keybinding, reduced to the two facts the recap counts. Modifiers are
+/// sorted so `SUPER SHIFT` and `SHIFT SUPER` dedupe to the same definition.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Bind {
+    modifiers: Vec<String>,
+    action: String,
+}
+
 /// `bindd = SUPER SHIFT, RETURN, Terminal, exec, …` and `bind = SUPER, Q, killactive,`
 fn bind_breakdown(hypr: &Path) -> (Vec<(String, usize)>, Vec<(String, usize)>) {
-    let raw = std::fs::read_to_string(hypr.join("bindings.conf")).unwrap_or_default();
-    let mut modifiers: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    let mut actions: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let binds = unique_binds(hypr);
+    let mut modifiers: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut actions: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
 
+    for bind in &binds {
+        for modifier in &bind.modifiers {
+            *modifiers.entry(modifier.clone()).or_default() += 1;
+        }
+        *actions.entry(bind.action.clone()).or_default() += 1;
+    }
+
+    let sorted = |map: std::collections::HashMap<String, usize>| {
+        let mut pairs: Vec<(String, usize)> = map.into_iter().collect();
+        pairs.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        pairs
+    };
+    (sorted(modifiers), sorted(actions))
+}
+
+/// Every file that can hold bindings, in the order they should be trusted.
+///
+/// Omarchy keeps defaults in `bindings.conf`; stock Hyprland and modular
+/// dotfiles put them in `hyprland.conf` and whatever it `source`s. Missing
+/// `bindings.conf` falls back to a shallow scan of the whole hypr directory.
+fn bind_files(hypr: &Path) -> Vec<PathBuf> {
+    let mut visited: HashSet<PathBuf> = HashSet::new();
+    let mut files: Vec<PathBuf> = Vec::new();
+
+    let bindings = hypr.join("bindings.conf");
+    let has_bindings = bindings.is_file();
+    if has_bindings {
+        push_conf(&bindings, &mut visited, &mut files);
+    }
+
+    let main = hypr.join("hyprland.conf");
+    if main.is_file() {
+        collect_with_sources(&main, hypr, &mut visited, &mut files);
+    }
+
+    if !has_bindings {
+        let mut found = Vec::new();
+        collect_conf_dir(hypr, 0, &mut found);
+        for path in found {
+            push_conf(&path, &mut visited, &mut files);
+        }
+    }
+
+    files
+}
+
+/// Record a config file unless we have already read it. Returns false for
+/// duplicates, which is what stops `source` cycles.
+fn push_conf(path: &Path, visited: &mut HashSet<PathBuf>, files: &mut Vec<PathBuf>) -> bool {
+    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !visited.insert(key) {
+        return false;
+    }
+    files.push(path.to_path_buf());
+    true
+}
+
+/// Read `hyprland.conf` and every `source = …` it pulls in, depth-first.
+fn collect_with_sources(
+    path: &Path,
+    hypr: &Path,
+    visited: &mut HashSet<PathBuf>,
+    files: &mut Vec<PathBuf>,
+) {
+    if !push_conf(path, visited, files) {
+        return;
+    }
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return;
+    };
     for line in raw.lines() {
-        let line = line.trim_start();
+        let line = strip_comment(line).trim();
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "source" {
+            continue;
+        }
+        let Some(target) = resolve_source(value.trim(), hypr) else {
+            continue;
+        };
+        if target.is_file() {
+            collect_with_sources(&target, hypr, visited, files);
+        }
+    }
+}
+
+/// `source` paths are absolute, relative to the hypr directory, or `~/…`.
+fn resolve_source(value: &str, hypr: &Path) -> Option<PathBuf> {
+    let value = value.trim().trim_matches('"').trim_matches('\'');
+    if value.is_empty() || value.contains('$') {
+        return None;
+    }
+    if let Some(rest) = value.strip_prefix("~/") {
+        return Some(home_for(hypr).join(rest));
+    }
+    let path = PathBuf::from(value);
+    Some(if path.is_absolute() {
+        path
+    } else {
+        hypr.join(path)
+    })
+}
+
+/// Recover `$HOME` from `<home>/.config/hypr` without threading `Paths` through
+/// every helper.
+fn home_for(hypr: &Path) -> PathBuf {
+    let from_layout = hypr
+        .parent()
+        .filter(|config| {
+            config
+                .file_name()
+                .map(|name| name == "config")
+                .unwrap_or(false)
+        })
+        .and_then(Path::parent)
+        .map(Path::to_path_buf);
+    from_layout.unwrap_or_else(|| {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/"))
+    })
+}
+
+/// Two levels is enough for `hypr/*.conf`, `hypr/conf/*.conf` and
+/// `hypr/conf/keybinds/*.conf` without walking an entire theme tree.
+fn collect_conf_dir(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if depth < 2 {
+                collect_conf_dir(&path, depth + 1, out);
+            }
+        } else if path.extension().map(|ext| ext == "conf").unwrap_or(false) {
+            out.push(path);
+        }
+    }
+}
+
+/// Hyprland treats `#` as a comment everywhere on a binding line.
+fn strip_comment(line: &str) -> &str {
+    line.split('#').next().unwrap_or(line)
+}
+
+fn parse_binds(raw: &str, out: &mut Vec<Bind>) {
+    for line in raw.lines() {
+        let line = strip_comment(line).trim();
         let Some((prefix, rest)) = line.split_once('=') else {
             continue;
         };
-        // bind, bindd, bindel, bindeld, bindrd… the trailing `d` means a description
-        // field sits before the dispatcher.
+        // bind, bindd, bindel, bindeld, bindrd… the trailing `d` means a
+        // description field sits before the dispatcher.
         let prefix = prefix.trim();
         if !prefix.starts_with("bind") || prefix == "bindings" {
             continue;
@@ -74,28 +231,46 @@ fn bind_breakdown(hypr: &Path) -> (Vec<(String, usize)>, Vec<(String, usize)>) {
         if fields.len() < 3 {
             continue;
         }
-        for modifier in fields[0].split_whitespace() {
-            if !modifier.is_empty() {
-                *modifiers.entry(modifier).or_default() += 1;
-            }
+
+        let mut modifiers: Vec<String> = fields[0]
+            .split_whitespace()
+            .filter(|modifier| !modifier.is_empty())
+            .map(|modifier| modifier.to_string())
+            .collect();
+        modifiers.sort();
+
+        let Some(action) = fields.get(if described { 3 } else { 2 }) else {
+            continue;
+        };
+        let action = action.split_whitespace().next().unwrap_or("");
+        if action.is_empty() {
+            continue;
         }
-        if let Some(action) = fields.get(if described { 3 } else { 2 }) {
-            let action = action.split_whitespace().next().unwrap_or("");
-            if !action.is_empty() {
-                *actions.entry(action).or_default() += 1;
+        out.push(Bind {
+            modifiers,
+            action: action.to_string(),
+        });
+    }
+}
+
+/// Parse every discovered file, then drop definitions that appear more than
+/// once (a personal override repeated in a sourced fragment, for example).
+fn unique_binds(hypr: &Path) -> Vec<Bind> {
+    let mut seen: HashSet<Bind> = HashSet::new();
+    let mut binds = Vec::new();
+    for file in bind_files(hypr) {
+        let Ok(raw) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        let mut parsed = Vec::new();
+        parse_binds(&raw, &mut parsed);
+        for bind in parsed {
+            if seen.insert(bind.clone()) {
+                binds.push(bind);
             }
         }
     }
-
-    let sorted = |map: std::collections::HashMap<&str, usize>| {
-        let mut pairs: Vec<(String, usize)> = map
-            .into_iter()
-            .map(|(key, count)| (key.to_string(), count))
-            .collect();
-        pairs.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        pairs
-    };
-    (sorted(modifiers), sorted(actions))
+    binds
 }
 
 fn count_scripts(dir: &Path) -> usize {
@@ -161,16 +336,10 @@ fn dir_names(dir: &Path) -> Vec<String> {
     names
 }
 
-/// Omarchy still generates `bindings.conf`; personal overrides live beside it in Lua.
+/// Omarchy still generates `bindings.conf`; personal overrides live beside it in
+/// Lua, and stock Hyprland keeps everything in `hyprland.conf`.
 fn count_binds(hypr: &Path) -> usize {
-    let conf = std::fs::read_to_string(hypr.join("bindings.conf")).unwrap_or_default();
-    let binds = conf
-        .lines()
-        .filter(|line| {
-            let line = line.trim_start();
-            line.starts_with("bind") && !line.starts_with("bindings")
-        })
-        .count();
+    let binds = unique_binds(hypr).len();
     if binds > 0 {
         return binds;
     }
@@ -233,16 +402,105 @@ fn boot_count() -> Option<usize> {
 mod tests {
     use super::*;
 
+    fn fixture(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("wrapped-binds-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
     fn counts_bindings_without_comments() {
-        let dir = std::env::temp_dir().join(format!("wrapped-binds-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture("comments");
         std::fs::write(
             dir.join("bindings.conf"),
-            "# comment\nbind = SUPER, RETURN, exec, kitty\nbind = SUPER, Q, killactive\n",
+            "# comment\nbind = SUPER, RETURN, exec, kitty\nbind = SUPER, Q, killactive # close\n",
         )
         .unwrap();
         assert_eq!(count_binds(&dir), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn follows_source_directives_and_dedupes() {
+        let dir = fixture("sources");
+        let nested = dir.join("conf");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(
+            dir.join("hyprland.conf"),
+            "source = conf/binds.conf\nsource = hyprland.conf\nbind = SUPER, Q, killactive\n",
+        )
+        .unwrap();
+        std::fs::write(
+            nested.join("binds.conf"),
+            "bind = SUPER, Q, killactive\nbindd = SUPER SHIFT, RETURN, Terminal, exec, kitty\n",
+        )
+        .unwrap();
+        // The same definition again in bindings.conf must not be counted twice.
+        std::fs::write(dir.join("bindings.conf"), "bind = SUPER, Q, killactive\n").unwrap();
+
+        assert_eq!(count_binds(&dir), 2);
+        let (modifiers, actions) = bind_breakdown(&dir);
+        assert_eq!(
+            modifiers
+                .iter()
+                .find(|(name, _)| name.as_str() == "SUPER")
+                .unwrap()
+                .1,
+            2
+        );
+        assert_eq!(
+            modifiers
+                .iter()
+                .find(|(name, _)| name.as_str() == "SHIFT")
+                .unwrap()
+                .1,
+            1
+        );
+        assert_eq!(
+            actions
+                .iter()
+                .find(|(name, _)| name.as_str() == "exec")
+                .unwrap()
+                .1,
+            1
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scans_conf_tree_when_bindings_conf_is_missing() {
+        let dir = fixture("scan");
+        let nested = dir.join("conf/keybinds");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(dir.join("hyprland.conf"), "bind = SUPER, Q, killactive\n").unwrap();
+        std::fs::write(
+            nested.join("extra.conf"),
+            "bind = ALT, F, fullscreen\nbind = ALT, F, fullscreen\n",
+        )
+        .unwrap();
+
+        assert_eq!(count_binds(&dir), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_all_bind_prefixes() {
+        let raw = "\
+bind = SUPER, Q, killactive
+binde = SUPER, R, exec, rofi
+bindm = SUPER, mouse:272, movewindow
+bindl = , XF86AudioPlay, exec, playerctl play-pause
+bindrd = SUPER, N, Note, exec, foot nvim
+# bind = SUPER, Z, exec, commented
+bindings = SUPER, Y, exec, not-a-bind
+";
+        let mut binds = Vec::new();
+        parse_binds(raw, &mut binds);
+        let actions: Vec<&str> = binds.iter().map(|bind| bind.action.as_str()).collect();
+        assert_eq!(
+            actions,
+            vec!["killactive", "exec", "movewindow", "exec", "exec"]
+        );
     }
 }

@@ -326,7 +326,12 @@ impl Deck {
             ));
 
         let status = self.status.clone().unwrap_or_else(|| {
-            format!("{} ready · wl-copy for the clipboard", self.format.label())
+            let hint = if export::clipboard_ready() {
+                "Copy to clipboard"
+            } else {
+                "wl-copy missing · Copy saves to ~/Pictures"
+            };
+            format!("{} ready · {hint}", self.format.label())
         });
 
         column(px(8.))
@@ -1786,6 +1791,22 @@ fn render_slide(
             let mut list = column(px(10.));
             for (order, (name, detail)) in rows.iter().enumerate() {
                 list = list.child(staged(stat_line(name, detail, palette), index, order));
+            }
+            column(px(22.))
+                .child(display(headline, 84.0, palette.foreground()))
+                .child(body(caption, 24.0, soft))
+                .child(row(px(820.)).child(list))
+                .into_any_element()
+        }
+
+        Slide::GatheringSignals {
+            headline,
+            caption,
+            rows,
+        } => {
+            let mut list = column(px(10.));
+            for (order, (label, value)) in rows.iter().enumerate() {
+                list = list.child(staged(stat_line(label, value, palette), index, order));
             }
             column(px(22.))
                 .child(display(headline, 84.0, palette.foreground()))

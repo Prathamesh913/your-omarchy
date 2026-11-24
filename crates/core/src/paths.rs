@@ -151,6 +151,12 @@ impl Paths {
             .join(".local/state/omarchy/clipboard-history.json")
     }
 
+    /// `cliphist`'s backing database, used when Omarchy's own clipboard store
+    /// is not present.
+    pub fn cliphist_db(&self) -> PathBuf {
+        self.home.join(".cache/cliphist/db")
+    }
+
     pub fn hypr_dir(&self) -> PathBuf {
         self.home.join(".config/hypr")
     }

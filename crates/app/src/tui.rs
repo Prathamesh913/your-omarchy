@@ -534,6 +534,16 @@ fn frame(slide: &Slide) -> Frame {
             caption: caption.clone(),
             rows: rows.clone(),
         },
+        Slide::GatheringSignals {
+            headline,
+            caption,
+            rows,
+        } => Frame {
+            kicker,
+            big: vec![headline.clone()],
+            caption: caption.clone(),
+            rows: rows.clone(),
+        },
         Slide::Outro {
             headline,
             sub,

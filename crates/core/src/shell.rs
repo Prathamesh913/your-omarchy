@@ -40,11 +40,47 @@ pub fn collect(paths: &Paths) -> Shell {
         accumulate(*flavor, history, &mut counts, &mut commands);
     }
 
-    Shell {
+    let mut shell = Shell {
         first_document_at: first_visit(&xbel),
         ..finish_history(counts, commands)
     }
-    .with_clipboard(&clipboard)
+    .with_clipboard(&clipboard);
+
+    // Omarchy's own clipboard tool is not universal; plain `cliphist` is the
+    // common fallback and stores the same kind of history.
+    if shell.clipboard_items == 0 {
+        if let Some(listing) = cliphist_listing(&paths.cliphist_db()) {
+            shell = shell.with_cliphist(&listing);
+        }
+    }
+
+    shell
+}
+
+/// Run `cliphist list`, but only when there is a reason to think it exists.
+fn cliphist_listing(db: &Path) -> Option<String> {
+    if !db.exists() && !command_exists("cliphist") {
+        return None;
+    }
+    let output = std::process::Command::new("cliphist")
+        .arg("list")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+fn command_exists(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths).any(|dir| {
+                let candidate = dir.join(name);
+                candidate.is_file()
+            })
+        })
+        .unwrap_or(false)
 }
 
 /// Read every shell history that exists. Users switch shells and keep old files
@@ -224,12 +260,39 @@ impl Shell {
         self.clipboard_domains = top_hosts(&items);
         self
     }
+
+    /// `cliphist list` prints one entry per line: `<id>\t<preview>`. Binary
+    /// entries are rendered as `[[ binary data … png 1080x1920 ]]`.
+    fn with_cliphist(mut self, raw: &str) -> Self {
+        let lines: Vec<&str> = raw
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        self.clipboard_items = lines.len();
+        self.clipboard_images = lines.iter().filter(|line| is_cliphist_image(line)).count();
+        self.clipboard_domains = top_hosts_text(lines.iter().copied());
+        self
+    }
+}
+
+fn is_cliphist_image(line: &str) -> bool {
+    let line = line.to_lowercase();
+    let binary_image = line.contains("binary data")
+        && ["png", "jpg", "jpeg", "webp", "gif", "image"]
+            .iter()
+            .any(|marker| line.contains(marker));
+    binary_image || line.contains("image/png")
 }
 
 fn top_hosts(items: &[ClipboardItem]) -> Vec<(String, usize)> {
+    top_hosts_text(items.iter().map(|item| item.text.as_str()))
+}
+
+fn top_hosts_text<'a>(texts: impl Iterator<Item = &'a str>) -> Vec<(String, usize)> {
     let mut counts: HashMap<String, usize> = HashMap::new();
-    for item in items {
-        for host in hosts_in(&item.text) {
+    for text in texts {
+        for host in hosts_in(text) {
             *counts.entry(host).or_default() += 1;
         }
     }
@@ -397,6 +460,20 @@ mod tests {
             .with_clipboard(r#"[{"type":"image"},{"type":"text"},{"type":"image"}]"#);
         assert_eq!(shell.clipboard_items, 3);
         assert_eq!(shell.clipboard_images, 2);
+    }
+
+    #[test]
+    fn falls_back_to_cliphist_listings() {
+        let listing = "\
+12\tsee https://x.com/a
+13\t[[ binary data 4.2 KiB png 1080x1920 ]]
+14\thttps://www.x.com/b
+15\t[[ binary data 12 KiB image/png ]]
+";
+        let shell = Shell::default().with_cliphist(listing);
+        assert_eq!(shell.clipboard_items, 4);
+        assert_eq!(shell.clipboard_images, 2);
+        assert_eq!(shell.clipboard_domains[0], ("x.com".to_string(), 2));
     }
 
     fn history_stats(history: &str) -> Shell {

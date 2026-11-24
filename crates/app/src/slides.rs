@@ -170,6 +170,12 @@ pub enum Slide {
         caption: String,
         rows: Vec<(String, String)>,
     },
+    /// Shown on a machine that is too new for the other slides to have data.
+    GatheringSignals {
+        headline: String,
+        caption: String,
+        rows: Vec<(String, String)>,
+    },
     Outro {
         headline: String,
         sub: String,
@@ -217,6 +223,7 @@ impl Slide {
             Slide::PeriodCover { .. } => "YOUR OMARCHY",
             Slide::Count { .. } => "THE NUMBERS",
             Slide::Rows { .. } => "NEW THINGS",
+            Slide::GatheringSignals { .. } => "GATHERING SIGNALS",
             Slide::Outro { .. } => "THAT'S A WRAP",
             Slide::Empty { .. } => "NOT YET",
             Slide::Spine { .. } => "THE YEAR",
@@ -276,6 +283,13 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
             aur: wrapped.pacman.aur_packages.len() as u64,
             apps: thousands(wrapped.system.desktop_apps as u64),
         });
+    }
+
+    // A machine that has barely been used has nothing for the focus, app and
+    // flow slides to say yet. Explain what is coming instead of shipping a
+    // three-slide deck that looks broken.
+    if is_cold_start(wrapped) {
+        slides.push(gathering_signals());
     }
 
     if let Some((day, count)) = wrapped.pacman.busiest_day {
@@ -849,6 +863,29 @@ fn archetype_slide(profile: your_omarchy_core::ArchetypeProfile) -> Slide {
     }
 }
 
+/// Less than half an hour of tracked use, and either a two-day-old install or
+/// no screen time at all: the deck is still filling in.
+fn is_cold_start(wrapped: &Wrapped) -> bool {
+    let tracked = wrapped.tracked_minutes_total();
+    tracked < 30 && (wrapped.days_since_install().unwrap_or(0) < 2 || tracked == 0)
+}
+
+/// The onboarding slide for a freshly provisioned machine.
+fn gathering_signals() -> Slide {
+    Slide::GatheringSignals {
+        headline: "The journey has just begun".into(),
+        caption: "Your Omarchy has just started listening. Focus time, top apps, flow sessions, and music telemetry will appear here as you work.".into(),
+        rows: vec![
+            ("Tracker status".into(), "Active & listening".into()),
+            ("Storage path".into(), "~/.local/state/your-omarchy".into()),
+            (
+                "Weekly recap".into(),
+                "Available every Monday morning (your-omarchy recap week)".into(),
+            ),
+        ],
+    }
+}
+
 /// Moving day gets louder the more packages arrived.
 fn install_day_caption(count: u64) -> String {
     match count {
@@ -1021,6 +1058,29 @@ mod tests {
         assert!(screen_caption(0.62, Some(3)).contains("Sleep is a package"));
         assert!(screen_caption(0.45, Some(20)).contains("missing person"));
         assert!(screen_caption(0.05, Some(19)).contains("well-adjusted"));
+    }
+
+    #[test]
+    fn fresh_machine_gets_a_gathering_signals_slide() {
+        let home =
+            std::env::temp_dir().join(format!("your-omarchy-cold-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let paths = your_omarchy_core::Paths::at(&home);
+
+        let slides = build(&Wrapped::default(), &paths);
+        let slide = slides
+            .iter()
+            .find(|slide| matches!(slide, Slide::GatheringSignals { .. }))
+            .expect("a fresh machine should get a gathering-signals slide");
+        assert_eq!(slide.kicker(), "GATHERING SIGNALS");
+
+        let Slide::GatheringSignals { headline, rows, .. } = slide else {
+            unreachable!()
+        };
+        assert_eq!(headline, "The journey has just begun");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].0, "Tracker status");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -1263,13 +1323,19 @@ pub fn build_period(paths: &your_omarchy_core::Paths, period: Period, who: &str)
         slides.push(archetype_slide(summary.archetype()));
     }
     if !has_content {
-        slides.push(Slide::Empty {
-            headline: "Nothing tracked yet".into(),
-            body: format!(
-                "The store has no measured data for this {noun}. The tracker writes while you work; \
-                 run `your-omarchy doctor` to see what is missing."
-            ),
-        });
+        // A fresh install has an empty store by design; a long-running one with
+        // an empty store needs the troubleshooting copy.
+        if summary.focus_total < 30 * 60 && summary.screen_minutes < 30 {
+            slides.push(gathering_signals());
+        } else {
+            slides.push(Slide::Empty {
+                headline: "Nothing tracked yet".into(),
+                body: format!(
+                    "The store has no measured data for this {noun}. The tracker writes while you work; \
+                     run `your-omarchy doctor` to see what is missing."
+                ),
+            });
+        }
     }
 
     slides.push(Slide::Outro {
