@@ -80,7 +80,7 @@ pub fn summarize(intervals: &[FocusInterval]) -> Vec<AppUsage> {
         }
     }
 
-    usage.sort_by(|a, b| b.seconds.cmp(&a.seconds));
+    usage.sort_by_key(|a| std::cmp::Reverse(a.seconds));
     usage
 }
 

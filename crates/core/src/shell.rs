@@ -174,7 +174,7 @@ fn finish_history(mut counts: HashMap<String, usize>, commands: usize) -> Shell 
     }
 }
 
-fn command_of<'a>(flavor: Flavor, raw: &'a str) -> Option<&'a str> {
+fn command_of(flavor: Flavor, raw: &str) -> Option<&str> {
     let line = raw.trim();
     if line.is_empty() {
         return None;

@@ -19,6 +19,7 @@ cp packaging/your-omarchy-track.service \
    packaging/your-omarchy.desktop \
    "$stage/"
 cp assets/icon.svg "$stage/icon.svg"
+cp scripts/update-theme-icon.py "$stage/update-theme-icon.py"
 cp packaging/release-install.sh "$stage/install.sh"
 cp README.md LICENSE "$stage/"
 

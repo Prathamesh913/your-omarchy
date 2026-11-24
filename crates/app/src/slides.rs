@@ -299,7 +299,7 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
             .iter()
             .map(|(day, count)| (*day, *count))
             .collect();
-        days.sort_by(|a, b| b.1.cmp(&a.1));
+        days.sort_by_key(|a| std::cmp::Reverse(a.1));
         let second = days.get(1).copied().unwrap_or((day, 0));
         slides.push(Slide::InstallDay {
             date: full_date(day),

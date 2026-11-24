@@ -61,8 +61,10 @@ struct Bind {
     action: String,
 }
 
+type BindingBreakdown = (Vec<(String, usize)>, Vec<(String, usize)>);
+
 /// `bindd = SUPER SHIFT, RETURN, Terminal, exec, …` and `bind = SUPER, Q, killactive,`
-fn bind_breakdown(hypr: &Path) -> (Vec<(String, usize)>, Vec<(String, usize)>) {
+fn bind_breakdown(hypr: &Path) -> BindingBreakdown {
     let binds = unique_binds(hypr);
     let mut modifiers: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut actions: std::collections::HashMap<String, usize> = std::collections::HashMap::new();

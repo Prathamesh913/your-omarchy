@@ -105,7 +105,7 @@ fn merge(out: &mut Pacman, part: Pacman) {
         *out.per_day.entry(day).or_default() += count;
     }
     for package in part.aur_packages {
-        if !out.aur_packages.iter().any(|existing| *existing == package) {
+        if !out.aur_packages.contains(&package) {
             out.aur_packages.push(package);
         }
     }
@@ -159,7 +159,7 @@ pub fn parse(log: &str) -> Pacman {
                     }
                 }
                 for package in aur {
-                    if !out.aur_packages.iter().any(|p| *p == package) {
+                    if !out.aur_packages.contains(&package) {
                         out.aur_packages.push(package);
                     }
                 }
@@ -212,7 +212,7 @@ fn packages_from(command: &str) -> (Vec<String>, Vec<String>) {
     let words: Vec<&str> = command.split_whitespace().collect();
 
     // `yay` and `paru` hand pacman a built package: pacman -U .../<pkg>/<pkg>-<ver>...
-    if words.iter().any(|w| *w == "-U") {
+    if words.contains(&"-U") {
         let aur = words
             .iter()
             .filter(|w| w.ends_with(".pkg.tar.zst") || w.ends_with(".pkg.tar.xz"))
@@ -221,7 +221,7 @@ fn packages_from(command: &str) -> (Vec<String>, Vec<String>) {
         return (aur, Vec::new());
     }
 
-    if !words.iter().any(|w| *w == "-S") {
+    if !words.contains(&"-S") {
         return (Vec::new(), Vec::new());
     }
     let mut repo = Vec::new();

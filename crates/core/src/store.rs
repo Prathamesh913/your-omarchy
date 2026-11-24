@@ -387,7 +387,7 @@ impl Store {
             .into_iter()
             .filter(|event| event.kind == "focus" && event.seconds() >= 2 && !event.name.is_empty())
             .collect();
-        events.sort_by(|a, b| a.start.cmp(&b.start));
+        events.sort_by_key(|a| a.start);
 
         let mut sessions = Vec::new();
         let mut current: Option<FlowBuilder> = None;

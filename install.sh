@@ -14,8 +14,14 @@ install -Dm644 packaging/your-omarchy-weekly.timer ~/.config/systemd/user/your-o
 
 install -Dm644 packaging/your-omarchy.desktop ~/.local/share/applications/your-omarchy.desktop
 install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/your-omarchy.svg
+if [ -d ~/.config/omarchy/hooks/theme-set.d ]; then
+  install -Dm755 scripts/update-theme-icon.py ~/.config/omarchy/hooks/theme-set.d/20-your-omarchy-icon
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database ~/.local/share/applications || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor 2>/dev/null || true
 fi
 
 if [ ! -f ~/.config/your-omarchy/config.toml ]; then

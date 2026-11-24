@@ -254,8 +254,9 @@ retention_days = 90
 ## Development
 
 ```sh
-cargo test        # 49 tests: parsers, store, periods, summaries, cards, TUI
+cargo test        # 106 tests: parsers, store, periods, summaries, archetypes, cards, TUI, track
 cargo fmt --all
+cargo clippy --workspace -- -D warnings
 scripts/package-release.sh 0.1.0   # builds the release tarball
 ```
 

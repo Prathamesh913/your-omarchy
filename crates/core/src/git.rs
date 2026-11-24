@@ -139,7 +139,7 @@ pub fn collect(paths: &Paths) -> Git {
         }
     }
 
-    git.top.sort_by(|a, b| b.commits.cmp(&a.commits));
+    git.top.sort_by_key(|a| std::cmp::Reverse(a.commits));
     git.top.truncate(4);
     git.languages = count_languages(&roots);
     git
@@ -273,7 +273,7 @@ fn push_identity(into: &mut Vec<String>, value: Option<String>) {
     let Some(value) = value.map(|v| v.trim().to_string()) else {
         return;
     };
-    if value.is_empty() || into.iter().any(|existing| *existing == value) {
+    if value.is_empty() || into.contains(&value) {
         return;
     }
     into.push(value);

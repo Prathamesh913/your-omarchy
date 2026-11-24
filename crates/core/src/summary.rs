@@ -122,7 +122,7 @@ pub fn load(store: &Store, period: Period) -> PeriodSummary {
     summary
         .focus
         .sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    summary.agents.sort_by(|a, b| b.1.cmp(&a.1));
+    summary.agents.sort_by_key(|a| std::cmp::Reverse(a.1));
     summary.plugins.sort();
     summary
 }
