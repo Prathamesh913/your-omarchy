@@ -1,7 +1,6 @@
 //! First-run setup: say what this is, ask what may be recorded, rebuild history,
 //! then open the deck that has the most to say.
 
-use std::path::Path;
 use std::process::Command;
 
 use gpui::prelude::*;
@@ -54,10 +53,10 @@ impl Onboarding {
             paths,
             palette,
             step: Step::Welcome,
-            config,
-            tracking,
             titles: config.store_titles,
             notice: config.weekly_notice,
+            config,
+            tracking,
             report: None,
             error: None,
             focus: cx.focus_handle(),
@@ -560,11 +559,10 @@ impl Onboarding {
 }
 
 fn detect_sources(paths: &Paths, store: &Store) -> Vec<(String, String)> {
-    let log = std::fs::read_to_string(paths.pacman_log()).unwrap_or_default();
-    let pacman = your_omarchy_core::pacman::parse(&log);
+    let pacman = your_omarchy_core::pacman::parse_files(paths);
     let screen = screentime::collect(paths);
     let plugins = plugins::collect(paths);
-    let repos = count_repos(&paths.home.join("Projects"));
+    let repos = count_repos(paths);
 
     vec![
         ("Omarchy".into(), omarchy_version()),
@@ -585,15 +583,9 @@ fn detect_sources(paths: &Paths, store: &Store) -> Vec<(String, String)> {
     ]
 }
 
-fn count_repos(root: &Path) -> usize {
-    std::fs::read_dir(root)
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|entry| entry.path().join(".git").exists())
-                .count()
-        })
-        .unwrap_or(0)
+fn count_repos(paths: &Paths) -> usize {
+    let roots = your_omarchy_core::git::project_roots(paths);
+    your_omarchy_core::git::find_repositories(&roots).len()
 }
 
 fn omarchy_version() -> String {

@@ -212,13 +212,15 @@ impl FlowSession {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Config {
     /// Window titles are off by default: they leak URLs and file names.
     pub store_titles: bool,
     /// A desktop notification when the previous week's recap is ready.
     pub weekly_notice: bool,
     pub retention_days: u32,
+    /// Extra directories to scan for git repositories, on top of the defaults.
+    pub project_dirs: Vec<String>,
 }
 
 impl Default for Config {
@@ -227,6 +229,7 @@ impl Default for Config {
             store_titles: false,
             weekly_notice: true,
             retention_days: 90,
+            project_dirs: Vec::new(),
         }
     }
 }
@@ -512,8 +515,13 @@ pub fn save_config(path: &Path, config: &Config) -> io::Result<()> {
          # Monday morning nudge when last week's recap is ready.\n\
          weekly_notice = {}\n\
          # Raw events are pruned after this many days; daily rollups are kept forever.\n\
-         retention_days = {}\n",
-        config.store_titles, config.weekly_notice, config.retention_days
+         retention_days = {}\n\
+         # Extra git roots beyond ~/Projects, ~/dev, ~/src and friends, comma separated.\n\
+         project_dirs = \"{}\"\n",
+        config.store_titles,
+        config.weekly_notice,
+        config.retention_days,
+        config.project_dirs.join(", ")
     );
     write_atomic(path, text.as_bytes())
 }
@@ -537,10 +545,29 @@ pub fn load_config(path: &Path) -> Config {
                     config.retention_days = days.max(1);
                 }
             }
+            "project_dirs" => config.project_dirs = parse_project_dirs(value),
             _ => {}
         }
     }
     config
+}
+
+/// Accepts `["~/dev", "~/src"]` or a plain comma-separated list.
+fn parse_project_dirs(value: &str) -> Vec<String> {
+    value
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(|part| {
+            part.trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .trim()
+                .to_string()
+        })
+        .filter(|part| !part.is_empty())
+        .collect()
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -618,12 +645,14 @@ mod tests {
             store_titles: true,
             weekly_notice: false,
             retention_days: 14,
+            project_dirs: vec!["~/dev".into(), "~/src".into()],
         };
         save_config(&path, &config).unwrap();
         let loaded = load_config(&path);
         assert!(loaded.store_titles);
         assert!(!loaded.weekly_notice);
         assert_eq!(loaded.retention_days, 14);
+        assert_eq!(loaded.project_dirs, vec!["~/dev", "~/src"]);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -640,6 +669,20 @@ mod tests {
         assert!(config.store_titles);
         assert_eq!(config.retention_days, 30);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn reads_project_dirs_in_both_shapes() {
+        assert_eq!(
+            parse_project_dirs(r#"["~/dev", "~/src"]"#),
+            vec!["~/dev", "~/src"]
+        );
+        assert_eq!(
+            parse_project_dirs("~/code, /srv/git"),
+            vec!["~/code", "/srv/git"]
+        );
+        assert!(parse_project_dirs("").is_empty());
+        assert!(parse_project_dirs("[]").is_empty());
     }
 
     #[test]

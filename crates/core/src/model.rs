@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use chrono::{DateTime, FixedOffset, Local};
 
 use crate::paths::Paths;
@@ -56,9 +58,13 @@ impl Wrapped {
     }
 
     fn fill(mut self, paths: &Paths) -> Self {
-        let log = std::fs::read_to_string(paths.pacman_log()).unwrap_or_default();
-        self.pacman = pacman::parse(&log);
-        self.installed_at = self.pacman.installed_at;
+        self.pacman = pacman::parse_files(paths);
+        // No usable log (or every generation rotated away): the filesystem still
+        // remembers roughly when the disk was written.
+        self.installed_at = self
+            .pacman
+            .installed_at
+            .or_else(|| filesystem_installed_at(paths));
         self.plugins = plugins::collect(paths);
         self.screen = screentime::collect(paths);
         self.agents = agents::collect(paths);
@@ -93,4 +99,21 @@ impl Wrapped {
     pub fn archetype(&self) -> crate::archetype::ArchetypeProfile {
         crate::archetype::evaluate(&crate::archetype::Signals::from_wrapped(self))
     }
+}
+
+/// Birth time of the root filesystem, or `/var/log` when the filesystem refuses
+/// to report one. Not every filesystem supports birth times, hence the chain.
+fn filesystem_installed_at(paths: &Paths) -> Option<DateTime<FixedOffset>> {
+    [
+        PathBuf::from("/"),
+        PathBuf::from("/var/log"),
+        paths.home.clone(),
+    ]
+    .into_iter()
+    .find_map(|path| {
+        std::fs::metadata(path)
+            .and_then(|meta| meta.created())
+            .ok()
+            .map(|created| DateTime::<Local>::from(created).fixed_offset())
+    })
 }

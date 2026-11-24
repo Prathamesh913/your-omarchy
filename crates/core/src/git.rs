@@ -1,7 +1,7 @@
-//! What lives in `~/Projects`: repos, the commits you actually authored (cloned
+//! Wherever you keep code: repos, the commits you actually authored (cloned
 //! upstream histories would otherwise dominate), and the languages you use.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -81,32 +81,35 @@ const SKIP_DIRS: [&str; 7] = [
 const LANGUAGE_EXTENSIONS: [&str; 12] = [
     "rs", "ts", "tsx", "js", "jsx", "py", "swift", "lua", "go", "css", "html", "sh",
 ];
+/// Repositories nested two levels deep (`~/Projects/work/repo`) are common; going
+/// deeper starts walking vendored trees and slows the whole recap down.
+const MAX_REPO_DEPTH: usize = 2;
+const DEFAULT_PROJECT_DIRS: [&str; 8] = [
+    "Projects",
+    "dev",
+    "src",
+    "code",
+    "workspace",
+    ".t3/projects",
+    "development",
+    "git",
+];
 
 pub fn collect(paths: &Paths) -> Git {
-    let root = paths.home.join("Projects");
-    let author = author_name();
+    let roots = project_roots(paths);
+    let repos = find_repositories(&roots);
     let mut git = Git::default();
+    let global = AuthorIdentity::discover();
 
-    let Ok(entries) = std::fs::read_dir(&root) else {
-        return git;
-    };
-
-    for entry in entries.flatten() {
-        let repo = entry.path();
-        if !repo.join(".git").exists() {
-            continue;
-        }
+    for repo in repos {
         git.repos += 1;
         let name = repo
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
+        let authors = global.candidates_for(&repo);
 
-        let stamps = git_output(
-            &repo,
-            &["log", "--format=%aI", &format!("--author={author}")],
-        )
-        .unwrap_or_default();
+        let stamps = authored(&repo, &authors, &["log", "--format=%aI"]).unwrap_or_default();
         let commits = stamps.lines().filter(|l| !l.trim().is_empty()).count();
         for stamp in stamps.lines() {
             if let Some(hour) = parse_hour(stamp) {
@@ -114,16 +117,8 @@ pub fn collect(paths: &Paths) -> Git {
             }
         }
 
-        let shortstat = git_output(
-            &repo,
-            &[
-                "log",
-                "--shortstat",
-                "--format=",
-                &format!("--author={author}"),
-            ],
-        )
-        .unwrap_or_default();
+        let shortstat =
+            authored(&repo, &authors, &["log", "--shortstat", "--format="]).unwrap_or_default();
         let (added, deleted) = parse_shortstat(&shortstat);
         git.added += added;
         git.deleted += deleted;
@@ -146,27 +141,19 @@ pub fn collect(paths: &Paths) -> Git {
 
     git.top.sort_by(|a, b| b.commits.cmp(&a.commits));
     git.top.truncate(4);
-    git.languages = count_languages(&root);
+    git.languages = count_languages(&roots);
     git
 }
 
 /// Authored commits per calendar day, for backfilling days the tracker never saw.
 pub fn commits_per_day(paths: &Paths) -> BTreeMap<NaiveDate, usize> {
     let mut days: BTreeMap<NaiveDate, usize> = BTreeMap::new();
-    let author = author_name();
-    let Ok(entries) = std::fs::read_dir(paths.home.join("Projects")) else {
-        return days;
-    };
+    let roots = project_roots(paths);
+    let global = AuthorIdentity::discover();
 
-    for entry in entries.flatten() {
-        let repo = entry.path();
-        if !repo.join(".git").exists() {
-            continue;
-        }
-        let Some(out) = git_output(
-            &repo,
-            &["log", "--format=%cs", &format!("--author={author}")],
-        ) else {
+    for repo in find_repositories(&roots) {
+        let authors = global.candidates_for(&repo);
+        let Some(out) = authored(&repo, &authors, &["log", "--format=%cs"]) else {
             continue;
         };
         for line in out.lines() {
@@ -178,15 +165,152 @@ pub fn commits_per_day(paths: &Paths) -> BTreeMap<NaiveDate, usize> {
     days
 }
 
-fn author_name() -> String {
-    Command::new("git")
-        .args(["config", "--global", "user.name"])
-        .output()
-        .ok()
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .filter(|name| !name.is_empty())
-        .or_else(|| std::env::var("USER").ok())
-        .unwrap_or_default()
+/// Every directory that might hold repositories: the usual suspects under HOME
+/// plus anything the user added with `project_dirs`. Missing directories are
+/// dropped, and duplicates are collapsed so a symlinked root is only walked once.
+pub fn project_roots(paths: &Paths) -> Vec<PathBuf> {
+    let config = crate::store::load_config(&paths.your_omarchy_config());
+    let mut roots: Vec<PathBuf> = DEFAULT_PROJECT_DIRS
+        .iter()
+        .map(|dir| paths.home.join(dir))
+        .collect();
+    for raw in &config.project_dirs {
+        roots.push(expand_project_dir(raw, &paths.home));
+    }
+
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    roots
+        .into_iter()
+        .filter(|root| root.is_dir())
+        .filter(|root| {
+            let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+            seen.insert(key)
+        })
+        .collect()
+}
+
+fn expand_project_dir(raw: &str, home: &Path) -> PathBuf {
+    let raw = raw.trim();
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        return home.join(rest);
+    }
+    if raw == "~" {
+        return home.to_path_buf();
+    }
+    let path = PathBuf::from(raw);
+    if path.is_absolute() {
+        path
+    } else {
+        home.join(path)
+    }
+}
+
+/// Finds repositories under `roots`, following directories up to two levels deep.
+/// A repository stops the walk: its vendored submodules are not separate projects.
+pub fn find_repositories(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    for root in roots {
+        discover_repositories(root, 0, &mut found, &mut seen);
+    }
+    found
+}
+
+fn discover_repositories(
+    dir: &Path,
+    depth: usize,
+    found: &mut Vec<PathBuf>,
+    seen: &mut HashSet<PathBuf>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        // A `.git` file is a worktree or submodule; a directory is a plain repo.
+        if path.join(".git").exists() {
+            let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if seen.insert(key) {
+                found.push(path);
+            }
+            continue;
+        }
+        if depth + 1 >= MAX_REPO_DEPTH {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !path.is_dir() || name.starts_with('.') || SKIP_DIRS.contains(&name.as_str()) {
+            continue;
+        }
+        discover_repositories(&path, depth + 1, found, seen);
+    }
+}
+
+/// The identities a commit might be filed under. A desktop can have a global
+/// name, a different per-repo identity, and a login name that predates both.
+struct AuthorIdentity {
+    global: Vec<String>,
+}
+
+impl AuthorIdentity {
+    fn discover() -> Self {
+        let mut global = Vec::new();
+        push_identity(&mut global, git_config(None, "user.name"));
+        push_identity(&mut global, git_config(None, "user.email"));
+        push_identity(&mut global, std::env::var("USER").ok());
+        Self { global }
+    }
+
+    fn candidates_for(&self, repo: &Path) -> Vec<String> {
+        let mut candidates = self.global.clone();
+        push_identity(&mut candidates, git_config(Some(repo), "user.name"));
+        push_identity(&mut candidates, git_config(Some(repo), "user.email"));
+        candidates
+    }
+}
+
+fn push_identity(into: &mut Vec<String>, value: Option<String>) {
+    let Some(value) = value.map(|v| v.trim().to_string()) else {
+        return;
+    };
+    if value.is_empty() || into.iter().any(|existing| *existing == value) {
+        return;
+    }
+    into.push(value);
+}
+
+fn git_config(repo: Option<&Path>, key: &str) -> Option<String> {
+    let mut command = Command::new("git");
+    if let Some(repo) = repo {
+        command.arg("-C").arg(repo);
+    }
+    command.arg("config");
+    if repo.is_none() {
+        command.arg("--global");
+    }
+    command.arg(key);
+    let out = command.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Runs `git log` once per candidate until one matches authored commits. Trying
+/// the global name, then the email, then the repo-local identity means a commit
+/// is never dropped just because it was filed under a different handle.
+fn authored(repo: &Path, authors: &[String], args: &[&str]) -> Option<String> {
+    for author in authors {
+        let filter = format!("--author={author}");
+        let mut full: Vec<&str> = args.to_vec();
+        full.push(&filter);
+        if let Some(out) = git_output(repo, &full) {
+            if !out.trim().is_empty() {
+                return Some(out);
+            }
+        }
+    }
+    None
 }
 
 fn git_output(repo: &Path, args: &[&str]) -> Option<String> {
@@ -239,9 +363,11 @@ fn number_before(line: &str, marker: &str) -> u64 {
         .unwrap_or(0)
 }
 
-fn count_languages(root: &Path) -> Vec<(String, usize)> {
+fn count_languages(roots: &[PathBuf]) -> Vec<(String, usize)> {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    walk(root, 0, &mut counts);
+    for root in roots {
+        walk(root, 0, &mut counts);
+    }
     let mut languages: Vec<(String, usize)> = counts.into_iter().collect();
     languages.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     languages.truncate(5);
@@ -289,10 +415,58 @@ mod tests {
         std::fs::write(project.join("node_modules/pkg/index.js"), "").unwrap();
         std::fs::write(project.join("notes.md"), "").unwrap();
 
-        let languages = count_languages(&home.join("Projects"));
+        let languages = count_languages(&[home.join("Projects")]);
         assert_eq!(languages[0], ("rs".to_string(), 2));
         assert_eq!(languages[1], ("ts".to_string(), 1));
         assert_eq!(languages.len(), 2);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn finds_repositories_two_levels_deep_and_stops_there() {
+        let home = std::env::temp_dir().join(format!("wrapped-git-find-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("Projects/app/.git")).unwrap();
+        std::fs::create_dir_all(home.join("dev/work/repo/.git")).unwrap();
+        // A worktree-style marker file instead of a directory.
+        std::fs::create_dir_all(home.join("code/tool")).unwrap();
+        std::fs::write(home.join("code/tool/.git"), "gitdir: /tmp/elsewhere").unwrap();
+        // Too deep: three dirs under the root.
+        std::fs::create_dir_all(home.join("dev/one/two/three/.git")).unwrap();
+
+        let roots = vec![home.join("Projects"), home.join("dev"), home.join("code")];
+        let mut names: Vec<String> = find_repositories(&roots)
+            .into_iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["app", "repo", "tool"]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn expands_and_dedupes_project_roots() {
+        let home = std::env::temp_dir().join(format!("wrapped-git-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("Projects")).unwrap();
+        std::fs::create_dir_all(home.join("dev")).unwrap();
+
+        let paths = Paths::at(&home);
+        std::fs::create_dir_all(home.join(".config/your-omarchy")).unwrap();
+        std::fs::write(
+            paths.your_omarchy_config(),
+            "project_dirs = \"~/dev, ~/src, ~/Projects\"\n",
+        )
+        .unwrap();
+
+        let roots = project_roots(&paths);
+        let names: Vec<String> = roots
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        // ~/Projects appears twice in the config-plus-defaults list, ~/src does
+        // not exist, so only the two real roots survive.
+        assert_eq!(names, vec!["Projects", "dev"]);
         let _ = std::fs::remove_dir_all(&home);
     }
 

@@ -22,8 +22,7 @@ pub fn run(paths: &Paths, store: &Store) -> Report {
     let _ = store.ensure();
     let mut filled: BTreeMap<NaiveDate, Day> = BTreeMap::new();
 
-    let log = std::fs::read_to_string(paths.pacman_log()).unwrap_or_default();
-    let pacman = crate::pacman::parse(&log);
+    let pacman = crate::pacman::parse_files(paths);
     for (date, count) in &pacman.per_day {
         filled
             .entry(*date)

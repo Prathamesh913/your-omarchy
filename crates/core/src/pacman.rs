@@ -2,7 +2,43 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, FixedOffset, NaiveDate};
 
+use crate::paths::Paths;
 use crate::text::title_case_package;
+
+/// Packages every Omarchy install pulls in. They say nothing about what the user
+/// chose, so they are not a candidate for "your first app".
+const BASE_PACKAGES: [&str; 30] = [
+    "base",
+    "base-devel",
+    "linux",
+    "linux-firmware",
+    "linux-headers",
+    "glibc",
+    "systemd",
+    "sudo",
+    "pacman",
+    "pacman-mirrorlist",
+    "omarchy",
+    "omarchy-keyring",
+    "omarchy-nvim",
+    "yay",
+    "paru",
+    "git",
+    "mesa",
+    "hyprland",
+    "waybar",
+    "pipewire",
+    "pipewire-pulse",
+    "wireplumber",
+    "networkmanager",
+    "grub",
+    "efibootmgr",
+    "foot",
+    "alacritty",
+    "kitty",
+    "zsh",
+    "bash",
+];
 
 /// What `/var/log/pacman.log` remembers. It is the only file on the machine with
 /// a timeline going back to the day the disk was written.
@@ -25,8 +61,60 @@ pub struct Pacman {
     pub busiest_day: Option<(NaiveDate, usize)>,
 }
 
+/// Parses the active log plus any rotated generations, in the order given by
+/// [`Paths::pacman_logs`] (oldest first), so the first timestamp is the real
+/// install date rather than the last rotation.
+pub fn parse_files(paths: &Paths) -> Pacman {
+    let logs: Vec<String> = paths
+        .pacman_logs()
+        .iter()
+        .filter_map(|path| std::fs::read(path).ok())
+        .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+        .collect();
+    parse_all(logs.iter().map(String::as_str))
+}
+
+pub fn parse_all<'a>(logs: impl IntoIterator<Item = &'a str>) -> Pacman {
+    let mut out = Pacman::default();
+    for log in logs {
+        merge(&mut out, parse(log));
+    }
+    out.busiest_day = out
+        .per_day
+        .iter()
+        .max_by_key(|(_, count)| **count)
+        .map(|(day, count)| (*day, *count));
+    out
+}
+
+fn merge(out: &mut Pacman, part: Pacman) {
+    if out.installed_at.is_none() {
+        out.installed_at = part.installed_at;
+    }
+    if out.omarchy_at.is_none() {
+        out.omarchy_at = part.omarchy_at;
+    }
+    if out.first_app.is_none() {
+        out.first_app = part.first_app;
+        out.first_app_at = part.first_app_at;
+    }
+    out.installs += part.installs;
+    out.upgrades += part.upgrades;
+    out.commands += part.commands;
+    for (day, count) in part.per_day {
+        *out.per_day.entry(day).or_default() += count;
+    }
+    for package in part.aur_packages {
+        if !out.aur_packages.iter().any(|existing| *existing == package) {
+            out.aur_packages.push(package);
+        }
+    }
+}
+
 pub fn parse(log: &str) -> Pacman {
     let mut out = Pacman::default();
+    // The earliest official-repo install, only used if no AUR package wins.
+    let mut first_repo: Option<(String, DateTime<FixedOffset>)> = None;
 
     for line in log.lines() {
         let Some((at, kind, rest)) = split_line(line) else {
@@ -55,11 +143,19 @@ pub fn parse(log: &str) -> Pacman {
                 }
                 out.omarchy_at.get_or_insert(at);
 
-                let (aur, _repo) = packages_from(command);
+                let (aur, repo) = packages_from(command);
                 if out.first_app.is_none() {
                     if let Some(package) = aur.first() {
                         out.first_app = Some(title_case_package(package));
                         out.first_app_at = Some(at);
+                    } else if first_repo.is_none() {
+                        if let Some(package) = repo
+                            .iter()
+                            .map(|p| normalize_package(p))
+                            .find(|p| !p.is_empty() && !is_base_package(p))
+                        {
+                            first_repo = Some((package.to_string(), at));
+                        }
                     }
                 }
                 for package in aur {
@@ -72,12 +168,30 @@ pub fn parse(log: &str) -> Pacman {
         }
     }
 
+    // Official-repo installs count too: plenty of people never touch the AUR.
+    if out.first_app.is_none() {
+        if let Some((package, at)) = first_repo {
+            out.first_app = Some(title_case_package(&package));
+            out.first_app_at = Some(at);
+        }
+    }
+
     out.busiest_day = out
         .per_day
         .iter()
         .max_by_key(|(_, count)| **count)
         .map(|(day, count)| (*day, *count));
     out
+}
+
+/// `extra/firefox=128.0-1` -> `firefox`.
+fn normalize_package(package: &str) -> &str {
+    let package = package.rsplit('/').next().unwrap_or(package);
+    package.split(['=', '<', '>']).next().unwrap_or(package)
+}
+
+fn is_base_package(package: &str) -> bool {
+    BASE_PACKAGES.contains(&package)
 }
 
 fn split_line(line: &str) -> Option<(DateTime<FixedOffset>, &str, &str)> {
@@ -175,5 +289,40 @@ mod tests {
         );
         assert_eq!(log.first_app, None);
         assert_eq!(log.omarchy_at, None);
+    }
+
+    #[test]
+    fn install_from_official_repos_counts_as_first_app() {
+        let log =
+            parse("[2026-07-31T05:04:10+0530] [PACMAN] Running 'pacman -S --noconfirm firefox'\n");
+        assert_eq!(log.first_app.as_deref(), Some("Firefox"));
+        assert_eq!(
+            log.first_app_at.unwrap().to_string(),
+            "2026-07-31 05:04:10 +05:30"
+        );
+    }
+
+    #[test]
+    fn base_packages_are_not_first_apps() {
+        let log = parse_all([
+            "[2026-07-31T05:00:00+0530] [PACMAN] Running 'pacman -S --needed base linux glibc'\n",
+            "[2026-07-31T05:04:10+0530] [PACMAN] Running 'pacman -S extra/obsidian=1.8.0-1'\n",
+        ]);
+        assert_eq!(log.first_app.as_deref(), Some("Obsidian"));
+    }
+
+    #[test]
+    fn rotated_logs_keep_the_true_install_date() {
+        let oldest = "[2026-06-01T09:00:00+0000] [ALPM] installed base (1-1)\n";
+        let rotated = "[2026-07-01T10:00:00+0000] [PACMAN] Running 'pacman -S firefox'\n";
+        let active = "[2026-08-01T10:00:00+0000] [ALPM] upgraded firefox (1 -> 2)\n";
+        let log = parse_all([oldest, rotated, active]);
+        assert_eq!(
+            log.installed_at.unwrap().to_string(),
+            "2026-06-01 09:00:00 +00:00"
+        );
+        assert_eq!(log.installs, 1);
+        assert_eq!(log.upgrades, 1);
+        assert_eq!(log.first_app.as_deref(), Some("Firefox"));
     }
 }

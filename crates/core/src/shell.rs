@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, FixedOffset};
 use serde::Deserialize;
@@ -18,12 +19,14 @@ pub struct Shell {
 }
 
 /// Each shell writes history in its own dialect: bash plain lines, zsh optional
-/// `: <epoch>:<duration>;<command>` prefixes, fish a little YAML-ish record.
+/// `: <epoch>:<duration>;<command>` prefixes, fish a little YAML-ish record,
+/// nushell plain lines with an optional `timestamp|` prefix.
 #[derive(Debug, Clone, Copy)]
 enum Flavor {
     Bash,
     Zsh,
     Fish,
+    Nu,
 }
 
 pub fn collect(paths: &Paths) -> Shell {
@@ -47,14 +50,55 @@ pub fn collect(paths: &Paths) -> Shell {
 /// Read every shell history that exists. Users switch shells and keep old files
 /// around; a union is more honest than guessing from `$SHELL` alone.
 fn read_histories(paths: &Paths) -> Vec<(Flavor, String)> {
-    [
-        (Flavor::Bash, paths.bash_history()),
-        (Flavor::Zsh, paths.zsh_history()),
-        (Flavor::Fish, paths.fish_history()),
-    ]
-    .into_iter()
-    .filter_map(|(flavor, path)| std::fs::read_to_string(path).ok().map(|raw| (flavor, raw)))
-    .collect()
+    read_histories_with(paths, paths.histfile())
+}
+
+fn read_histories_with(paths: &Paths, histfile: Option<PathBuf>) -> Vec<(Flavor, String)> {
+    let mut candidates: Vec<(Flavor, PathBuf)> = Vec::new();
+    if let Some(histfile) = histfile {
+        candidates.push((flavor_for_path(&histfile), histfile));
+    }
+    for path in paths.zsh_histories() {
+        candidates.push((Flavor::Zsh, path));
+    }
+    for path in paths.bash_histories() {
+        candidates.push((Flavor::Bash, path));
+    }
+    for path in paths.fish_histories() {
+        candidates.push((Flavor::Fish, path));
+    }
+    for path in paths.nu_histories() {
+        candidates.push((Flavor::Nu, path));
+    }
+
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    candidates
+        .into_iter()
+        .filter_map(|(flavor, path)| {
+            let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if !seen.insert(key) {
+                return None;
+            }
+            // Never let one bad byte cost the whole file: histories pick up
+            // pasted binary, invalid UTF-8 and half-written lines all the time.
+            let bytes = std::fs::read(&path).ok()?;
+            Some((flavor, String::from_utf8_lossy(&bytes).to_string()))
+        })
+        .collect()
+}
+
+/// Guess the dialect behind `$HISTFILE`, which can point anywhere.
+fn flavor_for_path(path: &Path) -> Flavor {
+    let text = path.to_string_lossy().to_lowercase();
+    if text.contains("fish") {
+        Flavor::Fish
+    } else if text.contains("nushell") || text.contains("/nu/") {
+        Flavor::Nu
+    } else if text.contains("zsh") {
+        Flavor::Zsh
+    } else {
+        Flavor::Bash
+    }
 }
 
 fn accumulate(
@@ -110,8 +154,34 @@ fn command_of<'a>(flavor: Flavor, raw: &'a str) -> Option<&'a str> {
             let command = strip_zsh_timestamp(line).unwrap_or(line).trim();
             (!command.is_empty() && !command.starts_with('#')).then_some(command)
         }
+        // nushell is close to bash: one command per line, sometimes prefixed by a
+        // human-readable timestamp in older releases.
+        Flavor::Nu => {
+            if line.starts_with('#') {
+                return None;
+            }
+            let command = nu_command(line).trim();
+            (!command.is_empty()).then_some(command)
+        }
         Flavor::Bash => (!line.starts_with('#')).then_some(line),
     }
+}
+
+/// `2023-09-24 21:13:05|git status` -> `git status`. A command can legitimately
+/// contain `|`, so only strip the prefix when it really looks like a timestamp.
+fn nu_command(line: &str) -> &str {
+    match line.rsplit_once('|') {
+        Some((stamp, command)) if looks_like_timestamp(stamp.trim()) => command,
+        _ => line,
+    }
+}
+
+fn looks_like_timestamp(value: &str) -> bool {
+    !value.is_empty()
+        && value.starts_with(|c: char| c.is_ascii_digit())
+        && value
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '-' | ':' | ' ' | '.' | '+' | 'T'))
 }
 
 /// `: 1700000000:0;git status` -> `git status`, but only when it really is one.
@@ -245,10 +315,55 @@ mod tests {
         std::fs::write(paths.zsh_history(), ": 1700000000:0;git status\n").unwrap();
         std::fs::write(paths.fish_history(), "- cmd: git push\n").unwrap();
 
-        let shell = collect(&paths);
+        // Pass `None` so a developer's real $HISTFILE cannot leak into the test.
+        let shell = stats_from(read_histories_with(&paths, None));
         assert_eq!(shell.commands, 2);
         assert_eq!(shell.top_commands[0], ("git".to_string(), 2));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn dedupes_histfile_that_is_also_a_standard_path() {
+        let home =
+            std::env::temp_dir().join(format!("wrapped-shell-histfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let paths = Paths::at(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(paths.zsh_history(), ": 1700000000:0;git status\n").unwrap();
+
+        let histories = read_histories_with(&paths, Some(paths.zsh_history()));
+        assert_eq!(histories.len(), 1);
+        assert_eq!(histories[0].1, ": 1700000000:0;git status\n");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn reads_histories_that_are_not_valid_utf8() {
+        let home = std::env::temp_dir().join(format!("wrapped-shell-lossy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let paths = Paths::at(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            paths.bash_history(),
+            b"git status\n\xFF\xFE binary paste\nclear\n",
+        )
+        .unwrap();
+
+        let histories = read_histories_with(&paths, None);
+        assert_eq!(histories.len(), 1);
+        let shell = stats_from(histories);
+        assert_eq!(shell.commands, 3);
+        assert_eq!(shell.top_commands[0], ("clear".to_string(), 1));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn counts_nushell_commands() {
+        let history =
+            "2023-09-24 21:13:05|git status\n# a comment\nls -la\n2023-09-24 21:14:00|git push\n";
+        let shell = history_stats_with(Flavor::Nu, history);
+        assert_eq!(shell.commands, 3);
+        assert_eq!(shell.top_commands[0], ("git".to_string(), 2));
     }
 
     #[test]
@@ -292,6 +407,15 @@ mod tests {
         let mut counts = HashMap::new();
         let mut commands = 0;
         accumulate(flavor, history, &mut counts, &mut commands);
+        finish_history(counts, commands)
+    }
+
+    fn stats_from(histories: Vec<(Flavor, String)>) -> Shell {
+        let mut counts = HashMap::new();
+        let mut commands = 0;
+        for (flavor, history) in &histories {
+            accumulate(*flavor, history, &mut counts, &mut commands);
+        }
         finish_history(counts, commands)
     }
 }
