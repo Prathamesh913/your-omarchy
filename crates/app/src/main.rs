@@ -3,6 +3,7 @@ mod export;
 mod onboarding;
 mod slides;
 mod theme;
+mod tui;
 mod view;
 
 use gpui::prelude::*;
@@ -43,12 +44,41 @@ fn main() {
 
     let palette = theme::Palette::load(&paths);
     let windowed = args.iter().any(|arg| arg == "--windowed");
+    let terminal_mode = args.iter().any(|arg| arg == "--cli" || arg == "--tui");
     let start = args
         .windows(2)
         .find(|pair| pair[0] == "--slide")
         .and_then(|pair| pair[1].parse::<usize>().ok())
         .map(|slide| slide.saturating_sub(1))
         .unwrap_or(0);
+
+    if command == Some("tui") {
+        let kind = args.get(2).map(String::as_str).unwrap_or("year");
+        let value = args
+            .iter()
+            .position(|arg| arg == "--period")
+            .and_then(|index| args.get(index + 1))
+            .map(String::as_str);
+        let slides = match kind {
+            "week" | "month" => match cli::parse_period(kind, value) {
+                Ok(period) => slides::build_period(&paths, period, &slides::user_name()),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(2);
+                }
+            },
+            "year" => {
+                let wrapped = Wrapped::load(&paths);
+                slides::build(&wrapped, &paths)
+            }
+            other => {
+                eprintln!("unknown period `{other}`; use week, month or year");
+                std::process::exit(2);
+            }
+        };
+        run_tui(slides, &palette, start);
+        return;
+    }
 
     if command == Some("recap") {
         let kind = args
@@ -126,6 +156,17 @@ fn main() {
                 std::process::exit(2);
             }
         };
+        if terminal_mode {
+            let slides = match period {
+                Some(period) => slides::build_period(&paths, period, &slides::user_name()),
+                None => {
+                    let wrapped = Wrapped::load(&paths);
+                    slides::build(&wrapped, &paths)
+                }
+            };
+            run_tui(slides, &palette, start);
+            return;
+        }
 
         let deck_paths = paths.clone();
         let deck_palette = palette.clone();
@@ -181,6 +222,13 @@ fn main() {
         return;
     }
 
+    if terminal_mode {
+        let wrapped = Wrapped::load(&paths);
+        let slides = slides::build(&wrapped, &paths);
+        run_tui(slides, &palette, start);
+        return;
+    }
+
     let deck_paths = paths.clone();
     let deck_palette = palette.clone();
     run_deck(palette, start, windowed, move || {
@@ -191,6 +239,12 @@ fn main() {
             Some(export::bundle_year(&wrapped, &deck_palette)),
         )
     });
+}
+
+fn run_tui(slides: Vec<Slide>, palette: &theme::Palette, start: usize) {
+    if let Err(error) = tui::run(&slides, palette, start) {
+        eprintln!("tui failed: {error}");
+    }
 }
 
 /// `--format` parsing shared by both export paths. `all` is not a `Format`

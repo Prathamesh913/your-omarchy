@@ -87,9 +87,46 @@ your-omarchy recap week --period 2026-11-16
 your-omarchy recap month --period 2026-10
 ```
 
-`←` `→` or space to move, click to advance, `esc` closes. Numbers count up; rows arrive one after
-another. Every store-backed deck carries a footer badge — `1 of 7 days measured` — so a
-backfilled guess never looks measured.
+`←` `→` or space to move, click the edges to step back or forward, `esc` closes. Slides have a
+story timer: the segmented bar fills over six seconds and moves on by itself. `space` pauses while
+held and `p` toggles autoplay. Numbers count up; rows arrive one after another. Every store-backed
+deck carries a footer badge — `1 of 7 days measured` — so a backfilled guess never looks measured.
+
+Hover a heatmap cell to see its date, hour, minutes active and that day's busiest apps. Hover a dot
+on the year's timeline to expand its full date and detail.
+
+### SSH, headless and plain terminals
+
+```sh
+your-omarchy tui                   # the yearly deck as an ANSI presentation
+your-omarchy tui week              # the current week
+your-omarchy recap week --cli      # the same thing for any period
+```
+
+`h`/`←` and `l`/`→` move, `space` pauses autoplay, `p` toggles it, `q` quits. Piped output falls
+back to plain text with no escape codes.
+
+### Plugin slides
+
+Installed Omarchy plugins can add their own cards to the yearly deck. Drop a `wrapped.json` beside
+the plugin's `manifest.json`, or ship an executable `wrapped-provider` that prints the same JSON:
+
+```json
+{
+  "title": "Netintel",
+  "slides": [
+    {
+      "kicker": "NETINTEL",
+      "headline": "34 networks probed",
+      "caption": "Every one of them from this machine.",
+      "rows": [{ "label": "Busiest band", "value": "5GHz" }]
+    }
+  ]
+}
+```
+
+The provider wins when both exist, receives `YOUR_OMARCHY_PLUGIN=<folder id>`, and is only run from
+`~/.config/omarchy/plugins/`. Malformed JSON and failing scripts are skipped.
 
 ### Share cards
 
@@ -168,6 +205,8 @@ second. Idle and lock come from `loginctl`.
 ```
 your-omarchy [--windowed] [--slide N]
 your-omarchy recap week|month|year [--period DATE] [--export PATH [--format FORMAT]]
+your-omarchy tui [week|month|year] [--period DATE]
+your-omarchy recap week|month|year --cli
 your-omarchy setup
 your-omarchy doctor
 your-omarchy backfill
@@ -215,7 +254,7 @@ retention_days = 90
 ## Development
 
 ```sh
-cargo test        # 40 tests: parsers, store, periods, summaries, cards
+cargo test        # 49 tests: parsers, store, periods, summaries, cards, TUI
 cargo fmt --all
 scripts/package-release.sh 0.1.0   # builds the release tarball
 ```

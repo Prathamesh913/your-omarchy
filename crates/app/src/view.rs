@@ -2,17 +2,31 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, Animation, AnimationExt as _, AnyElement, Context, FocusHandle, KeyDownEvent,
-    MouseButton, Render, Rgba, Window,
+    div, linear_color_stop, linear_gradient, px, transparent_black, Animation, AnimationExt as _,
+    AnyElement, Context, FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
+    Render, Rgba, Task, Window,
 };
 
 use crate::export::{self, Format, ShareBundle};
-use crate::slides::Slide;
+use crate::slides::{HeatmapDay, Slide};
 use crate::theme::Palette;
-use your_omarchy_core::text::{hour_label, thousands};
+use your_omarchy_core::text::{full_date, hour_label, span_seconds, thousands};
 
 const DISPLAY: &str = "iA Writer Quattro S";
 const MONO: &str = "JetBrainsMono Nerd Font";
+
+/// One segment of the story bar fills over this long, then the deck advances.
+const AUTOPLAY_SECONDS: f32 = 6.0;
+/// The ticker redraws the filling segment at this cadence.
+const TICK_MILLIS: u64 = 50;
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct HoverState {
+    /// (column, hour) of the heatmap cell under the pointer.
+    heatmap: Option<(usize, usize)>,
+    /// Index of the spine event under the pointer.
+    spine: Option<usize>,
+}
 
 pub struct Deck {
     slides: Vec<Slide>,
@@ -24,6 +38,15 @@ pub struct Deck {
     studio: Option<ShareBundle>,
     format: Format,
     status: Option<String>,
+    autoplay: bool,
+    /// How much of the current segment has filled, 0.0..=1.0.
+    progress: f32,
+    /// A held space bar pauses without losing the autoplay setting.
+    space_held: bool,
+    hover: HoverState,
+    ticker: Option<Task<()>>,
+    /// Bumped whenever the ticker is replaced, so the old loop stops itself.
+    generation: u64,
 }
 
 impl Deck {
@@ -36,7 +59,7 @@ impl Deck {
         cx: &mut Context<Self>,
     ) -> Self {
         let index = start.min(slides.len().saturating_sub(1));
-        Self {
+        let mut deck = Self {
             slides,
             index,
             palette,
@@ -46,7 +69,15 @@ impl Deck {
             studio,
             format: Format::Banner,
             status: None,
-        }
+            autoplay: true,
+            progress: 0.0,
+            space_held: false,
+            hover: HoverState::default(),
+            ticker: None,
+            generation: 0,
+        };
+        deck.restart_ticker(cx);
+        deck
     }
 
     /// Opens the window before the collectors finish, then fills in the deck.
@@ -61,6 +92,12 @@ impl Deck {
             studio: None,
             format: Format::Banner,
             status: None,
+            autoplay: true,
+            progress: 0.0,
+            space_held: false,
+            hover: HoverState::default(),
+            ticker: None,
+            generation: 0,
         }
     }
 
@@ -78,6 +115,11 @@ impl Deck {
         self.studio = studio;
         self.overview = false;
         self.status = None;
+        self.progress = 0.0;
+        self.hover = HoverState::default();
+        if self.autoplay {
+            self.restart_ticker(cx);
+        }
         cx.notify();
     }
 
@@ -88,38 +130,101 @@ impl Deck {
     fn next(&mut self, cx: &mut Context<Self>) {
         if self.index + 1 < self.slides.len() {
             self.index += 1;
-            self.status = None;
-            cx.notify();
+            self.arrived(cx);
         }
     }
 
     fn prev(&mut self, cx: &mut Context<Self>) {
         if self.index > 0 {
             self.index -= 1;
-            self.status = None;
+            self.arrived(cx);
+        }
+    }
+
+    fn jump(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.index = index.min(self.slides.len().saturating_sub(1));
+        self.arrived(cx);
+    }
+
+    fn arrived(&mut self, cx: &mut Context<Self>) {
+        self.progress = 0.0;
+        self.hover = HoverState::default();
+        cx.notify();
+    }
+
+    fn toggle_autoplay(&mut self, cx: &mut Context<Self>) {
+        self.autoplay = !self.autoplay;
+        if self.autoplay {
+            if self.index + 1 == self.slides.len() {
+                self.index = 0;
+                self.progress = 0.0;
+                self.hover = HoverState::default();
+            }
+            self.restart_ticker(cx);
+        } else {
+            self.stop_ticker();
+        }
+        cx.notify();
+    }
+
+    fn pause_with_space(&mut self, cx: &mut Context<Self>) {
+        if self.autoplay && !self.space_held {
+            self.space_held = true;
+            self.stop_ticker();
+            cx.notify();
+        }
+    }
+
+    fn release_space(&mut self, cx: &mut Context<Self>) {
+        if self.space_held {
+            self.space_held = false;
+            self.restart_ticker(cx);
             cx.notify();
         }
     }
 
     fn first(&mut self, cx: &mut Context<Self>) {
         if self.index != 0 {
-            self.index = 0;
-            cx.notify();
+            self.jump(0, cx);
         }
     }
 
     fn last(&mut self, cx: &mut Context<Self>) {
         let last = self.slides.len().saturating_sub(1);
         if !self.slides.is_empty() && self.index != last {
-            self.index = last;
-            cx.notify();
+            self.jump(last, cx);
         }
     }
 
     fn jump_to(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index < self.slides.len() {
-            self.index = index;
-            self.overview = false;
+        self.overview = false;
+        self.jump(index, cx);
+    }
+
+    fn set_heatmap_hover(&mut self, cell: (usize, usize), hovered: bool, cx: &mut Context<Self>) {
+        let next = if hovered {
+            Some(cell)
+        } else if self.hover.heatmap == Some(cell) {
+            None
+        } else {
+            self.hover.heatmap
+        };
+        if next != self.hover.heatmap {
+            self.hover.heatmap = next;
+            cx.notify();
+        }
+    }
+
+    fn set_spine_hover(&mut self, event: usize, hovered: bool, cx: &mut Context<Self>) {
+        let next = if hovered {
+            Some(event)
+        } else if self.hover.spine == Some(event) {
+            None
+        } else {
+            self.hover.spine
+        };
+        if next != self.hover.spine {
+            self.hover.spine = next;
             cx.notify();
         }
     }
@@ -240,6 +345,58 @@ impl Deck {
             .child(mono(&status, 11.0, palette.muted(), 0.0))
             .into_any_element()
     }
+
+    fn stop_ticker(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.ticker = None;
+    }
+
+    fn restart_ticker(&mut self, cx: &mut Context<Self>) {
+        self.stop_ticker();
+        if !self.autoplay || self.space_held {
+            return;
+        }
+
+        let generation = self.generation;
+        self.ticker = Some(cx.spawn(async move |weak, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(TICK_MILLIS))
+                .await;
+
+            let keep_going = weak
+                .update(cx, |deck, cx| {
+                    if deck.generation != generation || !deck.autoplay || deck.space_held {
+                        return false;
+                    }
+                    let (progress, done) = advance_progress(deck.progress);
+                    deck.progress = progress;
+                    if done {
+                        deck.advance_automatically(cx);
+                    }
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+
+            if !keep_going {
+                break;
+            }
+        }));
+    }
+
+    fn advance_automatically(&mut self, cx: &mut Context<Self>) {
+        self.hover = HoverState::default();
+        if self.index + 1 < self.slides.len() {
+            self.index += 1;
+            self.progress = 0.0;
+        } else {
+            // Keep the last slide on screen, with a full final segment.
+            self.autoplay = false;
+            self.progress = 1.0;
+            self.generation = self.generation.wrapping_add(1);
+        }
+        cx.notify();
+    }
 }
 
 fn control_button(
@@ -278,6 +435,18 @@ fn control_button(
         .into_any_element()
 }
 
+/// The story bar and the ticker share this so the fill lands exactly at 1.0
+/// after `AUTOPLAY_SECONDS`.
+fn advance_progress(progress: f32) -> (f32, bool) {
+    let next = progress + (TICK_MILLIS as f32 / 1000.0) / AUTOPLAY_SECONDS;
+    let done = next >= 1.0 || (1.0 - next) < 0.001;
+    if done {
+        (1.0, true)
+    } else {
+        (next, false)
+    }
+}
+
 impl Render for Deck {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette.clone();
@@ -298,19 +467,31 @@ impl Render for Deck {
             .pb(px(56.));
 
         if total > 0 {
-            page = page.child(watermark(index + 1, &palette)).child(header(
-                &self.slides[index],
-                index,
-                total,
-                accent,
-                &palette,
-            ));
+            page = page
+                .child(story_bar(index, total, self.progress, &palette, cx))
+                .child(watermark(index + 1, &palette))
+                .child(header(
+                    &self.slides[index],
+                    index,
+                    total,
+                    accent,
+                    &palette,
+                    self.autoplay,
+                    cx,
+                ));
         }
 
         let content = if total == 0 {
             loading_panel(&palette)
         } else {
-            render_slide(&self.slides[index], &palette, index, content_width)
+            render_slide(
+                &self.slides[index],
+                &palette,
+                index,
+                content_width,
+                self.hover,
+                cx,
+            )
         };
 
         let mut center = div().flex().flex_col().flex_grow().justify_center().child(
@@ -318,8 +499,7 @@ impl Render for Deck {
                 .child(content)
                 .with_animation(
                     gpui::ElementId::named_usize("slide", index),
-                    Animation::new(Duration::from_millis(380))
-                        .with_easing(gpui::ease_out_quint()),
+                    Animation::new(Duration::from_millis(380)).with_easing(gpui::ease_out_quint()),
                     |element, delta| element.ml(px((1.0 - delta) * 90.0)),
                 )
                 .into_any_element(),
@@ -328,9 +508,13 @@ impl Render for Deck {
             center = center.child(self.studio_controls(accent, &palette, cx));
         }
 
-        page = page
-            .child(center)
-            .child(footer(index, total, &palette, self.badge.as_deref()));
+        page = page.child(center).child(footer(
+            index,
+            total,
+            &palette,
+            self.badge.as_deref(),
+            self.autoplay,
+        ));
 
         let mut root = div()
             .id("deck")
@@ -342,11 +526,19 @@ impl Render for Deck {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|deck, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
-                    "right" | "space" | "down" | "pagedown" | "l" | "j" => deck.next(cx),
+                    "right" | "down" | "pagedown" | "l" | "j" | "n" => deck.next(cx),
                     "left" | "up" | "pageup" | "h" | "k" => deck.prev(cx),
                     "home" => deck.first(cx),
                     "end" => deck.last(cx),
                     "tab" => deck.toggle_overview(cx),
+                    "space" => {
+                        if deck.autoplay {
+                            deck.pause_with_space(cx);
+                        } else {
+                            deck.next(cx);
+                        }
+                    }
+                    "p" => deck.toggle_autoplay(cx),
                     "escape" => {
                         if deck.overview {
                             deck.overview = false;
@@ -359,10 +551,23 @@ impl Render for Deck {
                     _ => {}
                 }
             }))
+            .on_key_up(cx.listener(|deck, event: &KeyUpEvent, _window, cx| {
+                if event.keystroke.key == "space" {
+                    deck.release_space(cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|deck, _event, _window, cx| deck.next(cx)),
+                cx.listener(|deck, event: &MouseDownEvent, window, cx| {
+                    // The left half steps back, the right half moves on.
+                    if event.position.x < window.viewport_size().width * 0.5 {
+                        deck.prev(cx);
+                    } else {
+                        deck.next(cx);
+                    }
+                }),
             )
+            .child(backdrop(&palette, accent))
             .child(page);
 
         if overview {
@@ -464,13 +669,117 @@ impl Deck {
     }
 }
 
+/// The ambient wash behind the deck. Three translucent gradients over the
+/// palette's background keep the slides from sitting on a flat rectangle.
+fn backdrop(palette: &Palette, accent: Rgba) -> AnyElement {
+    let wash = linear_gradient(
+        118.,
+        linear_color_stop(palette.surface_alpha(0.55), 0.0),
+        linear_color_stop(transparent_black(), 0.92),
+    );
+    let glow = linear_gradient(
+        300.,
+        linear_color_stop(Rgba { a: 0.16, ..accent }, 0.0),
+        linear_color_stop(transparent_black(), 0.72),
+    );
+    let counter = linear_gradient(
+        26.,
+        linear_color_stop(palette.hue_alpha(3, 0.10), 0.0),
+        linear_color_stop(transparent_black(), 0.62),
+    );
+    let depth = linear_gradient(
+        0.,
+        linear_color_stop(transparent_black(), 0.0),
+        linear_color_stop(palette.background_alpha(0.85), 1.0),
+    );
+
+    div()
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .child(div().absolute().inset_0().bg(wash))
+        .child(div().absolute().inset_0().bg(glow))
+        .child(div().absolute().inset_0().bg(counter))
+        .child(div().absolute().inset_0().bg(depth))
+        .into_any_element()
+}
+
+/// One segment per slide. Past segments are full, the current fills as time
+/// runs out, and clicking a segment jumps there.
+fn story_bar(
+    index: usize,
+    total: usize,
+    progress: f32,
+    palette: &Palette,
+    cx: &mut Context<Deck>,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .w_full()
+        .pb(px(18.))
+        .children((0..total).map(|segment| {
+            let fill = if segment < index {
+                1.0
+            } else if segment == index {
+                progress
+            } else {
+                0.0
+            };
+            let color = palette.hue(segment);
+            div()
+                .flex_grow()
+                .h(px(3.))
+                .rounded_full()
+                .overflow_hidden()
+                .bg(palette.surface())
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |deck, _event, _window, cx| {
+                        deck.jump(segment, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(div().h_full().w(gpui::relative(fill)).bg(color))
+        }))
+        .into_any_element()
+}
+
 fn header(
     slide: &Slide,
     index: usize,
     total: usize,
     accent: Rgba,
     palette: &Palette,
+    autoplay: bool,
+    cx: &mut Context<Deck>,
 ) -> AnyElement {
+    let toggle = div()
+        .flex()
+        .items_center()
+        .gap(px(7.))
+        .cursor_pointer()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|deck, _event, _window, cx| {
+                deck.toggle_autoplay(cx);
+                cx.stop_propagation();
+            }),
+        )
+        .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(if autoplay {
+            palette.accent()
+        } else {
+            palette.surface()
+        }))
+        .child(mono(
+            if autoplay { "AUTOPLAY" } else { "PAUSED" },
+            11.0,
+            palette.muted(),
+            0.0,
+        ));
+
     div()
         .flex()
         .items_center()
@@ -487,22 +796,37 @@ fn header(
                 .child(div().w(px(10.)).h(px(10.)).rounded_full().bg(accent))
                 .child(mono(slide.kicker(), 14.0, accent, 0.09)),
         )
-        .child(mono(
-            &format!("{:02} / {:02}", index + 1, total),
-            14.0,
-            palette.muted(),
-            0.02,
-        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(18.))
+                .child(toggle)
+                .child(mono(
+                    &format!("{:02} / {:02}", index + 1, total),
+                    14.0,
+                    palette.muted(),
+                    0.02,
+                )),
+        )
         .into_any_element()
 }
 
-fn footer(index: usize, total: usize, palette: &Palette, badge: Option<&str>) -> AnyElement {
+fn footer(
+    index: usize,
+    total: usize,
+    palette: &Palette,
+    badge: Option<&str>,
+    autoplay: bool,
+) -> AnyElement {
     let hint = if total == 0 {
         "reading your last year…"
     } else if index + 1 == total {
-        "esc closes · tab for overview"
+        "esc closes · tab for overview · p restarts"
+    } else if autoplay {
+        "space pauses · tab for overview · p toggles"
     } else {
-        "click or → · tab for overview"
+        "click or → · tab for overview · p plays"
     };
 
     let mut left = div().flex().items_center().gap(px(18.));
@@ -625,7 +949,14 @@ fn watermark(number: usize, palette: &Palette) -> AnyElement {
         .into_any_element()
 }
 
-fn render_slide(slide: &Slide, palette: &Palette, index: usize, width: f32) -> AnyElement {
+fn render_slide(
+    slide: &Slide,
+    palette: &Palette,
+    index: usize,
+    width: f32,
+    hover: HoverState,
+    cx: &mut Context<Deck>,
+) -> AnyElement {
     let accent = palette.hue(index);
     let soft = palette.muted();
 
@@ -983,17 +1314,25 @@ fn render_slide(slide: &Slide, palette: &Palette, index: usize, width: f32) -> A
             let cell = if *days_as_rows { 26.0 } else { 16.0 };
             let gap = 2.0;
 
-            let cell_at = |minutes: u32| {
+            let cell_at = |minutes: u32, column: usize, hour: usize, cx: &mut Context<Deck>| {
                 let intensity = (minutes as f32 / *max as f32).powf(0.55);
+                let hovered = hover.heatmap == Some((column, hour));
                 div()
+                    .id(("heatmap-cell", column * 24 + hour))
                     .w(px(cell))
                     .h(px(cell))
                     .rounded(px(3.))
-                    .bg(if minutes == 0 {
+                    .cursor_pointer()
+                    .bg(if hovered {
+                        palette.hue(index)
+                    } else if minutes == 0 {
                         palette.surface()
                     } else {
                         palette.accent_alpha(0.16 + 0.84 * intensity)
                     })
+                    .on_hover(cx.listener(move |deck, hovered: &bool, _window, cx| {
+                        deck.set_heatmap_hover((column, hour), *hovered, cx);
+                    }))
             };
 
             let grid = if *days_as_rows {
@@ -1007,11 +1346,16 @@ fn render_slide(slide: &Slide, palette: &Palette, index: usize, width: f32) -> A
                     }));
                 }
                 rows = rows.child(header);
-                for (label, buckets) in columns {
+                for (column, day) in columns.iter().enumerate() {
                     let mut line = div().flex().flex_row().gap(px(gap)).items_center();
-                    line = line.child(div().w(px(52.)).child(mono(label, 11.0, soft, 0.0)));
+                    line = line.child(div().w(px(52.)).child(mono(&day.label, 11.0, soft, 0.0)));
                     for hour in 0..24usize {
-                        line = line.child(cell_at(buckets[hour]));
+                        line = line.child(cell_at(
+                            day.buckets.get(hour).copied().unwrap_or(0),
+                            column,
+                            hour,
+                            cx,
+                        ));
                     }
                     rows = rows.child(line);
                 }
@@ -1020,8 +1364,13 @@ fn render_slide(slide: &Slide, palette: &Palette, index: usize, width: f32) -> A
                 let mut rows = div().flex().flex_col().gap(px(gap));
                 for hour in 0..24usize {
                     let mut line = div().flex().flex_row().gap(px(gap));
-                    for (_, buckets) in columns {
-                        line = line.child(cell_at(buckets[hour]));
+                    for (column, day) in columns.iter().enumerate() {
+                        line = line.child(cell_at(
+                            day.buckets.get(hour).copied().unwrap_or(0),
+                            column,
+                            hour,
+                            cx,
+                        ));
                     }
                     rows = rows.child(line);
                 }
@@ -1045,6 +1394,12 @@ fn render_slide(slide: &Slide, palette: &Palette, index: usize, width: f32) -> A
                     soft,
                     0.0,
                 )));
+
+            if let Some((column, hour)) = hover.heatmap {
+                if let Some(day) = columns.get(column) {
+                    side = side.child(div().pt(px(8.)).child(heatmap_popover(day, hour, palette)));
+                }
+            }
 
             let grid_block = if *days_as_rows {
                 div().flex().flex_col().gap(px(gap)).child(grid)
@@ -1083,9 +1438,9 @@ fn render_slide(slide: &Slide, palette: &Palette, index: usize, width: f32) -> A
                             .child(mono(span, 12.0, soft, 0.0))
                             .child(mono(
                                 if *days_as_rows {
-                                    "one row per day"
+                                    "one row per day · hover a cell"
                                 } else {
-                                    "one column per day"
+                                    "one column per day · hover a cell"
                                 },
                                 12.0,
                                 soft,
@@ -1228,6 +1583,24 @@ fn render_slide(slide: &Slide, palette: &Palette, index: usize, width: f32) -> A
             )
             .into_any_element(),
 
+        Slide::PluginCard {
+            kicker,
+            headline,
+            caption,
+            rows,
+        } => {
+            let mut list = column(px(12.));
+            for (order, (label, value)) in rows.iter().enumerate() {
+                list = list.child(staged(stat_line(label, value, palette), index, order));
+            }
+            column(px(22.))
+                .child(mono(kicker, 13.0, accent, 0.12))
+                .child(display(headline, 84.0, palette.foreground()))
+                .child(body(caption, 24.0, soft))
+                .child(row(px(820.)).child(list))
+                .into_any_element()
+        }
+
         Slide::Spine { events, span } => {
             // Fit the year line to the window instead of assuming a 1240px canvas.
             let width = width.clamp(640.0, 1080.0);
@@ -1244,21 +1617,38 @@ fn render_slide(slide: &Slide, palette: &Palette, index: usize, width: f32) -> A
                     .bg(palette.surface()),
             );
 
-            for (order, (date, title, detail, major)) in events.iter().enumerate() {
+            for (order, event) in events.iter().enumerate() {
                 let x = (order as f32 + 0.5) / count as f32 * width;
                 let above = order % 2 == 0;
-                let color = if *major { palette.hue(order) } else { soft };
+                let color = if event.major {
+                    palette.hue(order)
+                } else {
+                    soft
+                };
+                let hovered = hover.spine == Some(order);
 
                 timeline = timeline
                     .child(
                         div()
+                            .id(("spine-dot", order))
                             .absolute()
-                            .left(px((x - 4.).clamp(0., width - 9.)))
-                            .top(px(middle - 4.))
-                            .w(px(9.))
-                            .h(px(9.))
-                            .rounded_full()
-                            .bg(color),
+                            .left(px((x - 12.).clamp(0., width - 24.)))
+                            .top(px(middle - 12.))
+                            .w(px(24.))
+                            .h(px(24.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_hover(cx.listener(move |deck, hovered: &bool, _window, cx| {
+                                deck.set_spine_hover(order, *hovered, cx);
+                            }))
+                            .child(
+                                div()
+                                    .w(px(if hovered { 13. } else { 9. }))
+                                    .h(px(if hovered { 13. } else { 9. }))
+                                    .rounded_full()
+                                    .bg(color),
+                            ),
                     )
                     .child({
                         let mut label = div()
@@ -1268,15 +1658,40 @@ fn render_slide(slide: &Slide, palette: &Palette, index: usize, width: f32) -> A
                             .flex()
                             .flex_col()
                             .gap(px(4.))
-                            .child(mono(date, 11.0, soft, 0.0))
-                            .child(display(title, 18.0, color));
+                            .child(mono(&event.date, 11.0, soft, 0.0))
+                            .child(display(&event.title, 18.0, color));
                         label = if above {
                             label.bottom(px(300. - middle + 16.))
                         } else {
                             label.top(px(middle + 18.))
                         };
-                        label.child(mono(detail, 11.0, soft, 0.0))
+                        label.child(mono(&event.detail, 11.0, soft, 0.0))
                     });
+
+                if hovered {
+                    timeline = timeline.child(
+                        div()
+                            .id(("spine-popover", order))
+                            .absolute()
+                            .left(px((x - 140.).clamp(0., width - 280.)))
+                            .top(px(2.))
+                            .w(px(280.))
+                            .p(px(14.))
+                            .rounded(px(10.))
+                            .bg(palette.surface())
+                            .border_1()
+                            .border_color(palette.accent_alpha(0.4))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .on_hover(cx.listener(move |deck, hovered: &bool, _window, cx| {
+                                deck.set_spine_hover(order, *hovered, cx);
+                            }))
+                            .child(mono(&event.full_date, 11.0, soft, 0.0))
+                            .child(display(&event.title, 20.0, color))
+                            .child(body(&event.detail, 13.0, soft)),
+                    );
+                }
             }
 
             column(px(20.))
@@ -1429,6 +1844,47 @@ fn render_slide(slide: &Slide, palette: &Palette, index: usize, width: f32) -> A
                 .into_any_element()
         }
     }
+}
+
+/// The card a heatmap cell reveals on hover: the day, the hour, and what was
+/// open while it was ticking.
+fn heatmap_popover(day: &HeatmapDay, hour: usize, palette: &Palette) -> AnyElement {
+    let date = day.date.map(full_date).unwrap_or_else(|| day.label.clone());
+    let minutes = day.buckets.get(hour).copied().unwrap_or(0);
+    let active = if minutes == 0 {
+        "idle".to_string()
+    } else {
+        format!("{minutes} min active")
+    };
+    let apps = if day.top_apps.is_empty() {
+        "no per-app data".to_string()
+    } else {
+        day.top_apps
+            .iter()
+            .map(|(name, seconds)| format!("{name} · {}", span_seconds(*seconds)))
+            .collect::<Vec<_>>()
+            .join("   ")
+    };
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .p(px(14.))
+        .rounded(px(10.))
+        .bg(palette.surface())
+        .border_1()
+        .border_color(palette.accent_alpha(0.4))
+        .child(mono(&date, 11.0, palette.muted(), 0.0))
+        .child(mono(
+            &format!("{} — {active}", hour_label(hour as u8)),
+            16.0,
+            palette.foreground(),
+            0.0,
+        ))
+        .child(mono("TOP APPS", 9.0, palette.muted(), 0.12))
+        .child(body(&apps, 13.0, palette.muted()))
+        .into_any_element()
 }
 
 pub(crate) fn column(gap: gpui::Pixels) -> gpui::Div {
@@ -1693,5 +2149,25 @@ mod tests {
                 assert_eq!(dots.last(), Some(&(total - 1)));
             }
         }
+    }
+
+    #[test]
+    fn story_segment_fills_in_six_seconds() {
+        let mut progress = 0.0;
+        let mut ticks = 0;
+        loop {
+            let (next, done) = advance_progress(progress);
+            progress = next;
+            ticks += 1;
+            if done {
+                break;
+            }
+            assert!(ticks < 1_000, "progress never reached 1.0");
+        }
+        assert!((progress - 1.0).abs() < f32::EPSILON);
+        assert_eq!(
+            ticks,
+            (AUTOPLAY_SECONDS * 1000.0 / TICK_MILLIS as f32) as usize
+        );
     }
 }

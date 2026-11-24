@@ -87,15 +87,40 @@ impl Palette {
         rgb(self.get("accent"))
     }
 
+    /// The six colours the deck cycles through, one per slide.
+    pub fn hue_hex(&self, index: usize) -> u32 {
+        const KEYS: [&str; 6] = ["accent", "orange", "green", "cyan", "yellow", "red"];
+        self.get(KEYS[index % KEYS.len()])
+    }
+
     /// One hue per slide, so the deck cycles instead of repeating itself.
     pub fn hue(&self, index: usize) -> Rgba {
-        const KEYS: [&str; 6] = ["accent", "orange", "green", "cyan", "yellow", "red"];
-        rgb(self.get(KEYS[index % KEYS.len()]))
+        rgb(self.hue_hex(index))
+    }
+
+    /// Any palette colour with an alpha channel, for the ambient mesh and
+    /// heatmap ghosting.
+    pub fn tint_alpha(&self, key: &str, alpha: f32) -> Rgba {
+        let alpha = (alpha.clamp(0.0, 1.0) * 255.0) as u32;
+        gpui::rgba((self.get(key) << 8) | alpha)
     }
 
     /// Accent with an alpha channel, for heatmap cells and ghost numerals.
     pub fn accent_alpha(&self, alpha: f32) -> Rgba {
-        gpui::rgba((self.get("accent") << 8) | ((alpha.clamp(0.0, 1.0) * 255.0) as u32))
+        self.tint_alpha("accent", alpha)
+    }
+
+    pub fn surface_alpha(&self, alpha: f32) -> Rgba {
+        self.tint_alpha("lighter_background", alpha)
+    }
+
+    pub fn background_alpha(&self, alpha: f32) -> Rgba {
+        self.tint_alpha("background", alpha)
+    }
+
+    pub fn hue_alpha(&self, index: usize, alpha: f32) -> Rgba {
+        const KEYS: [&str; 6] = ["accent", "orange", "green", "cyan", "yellow", "red"];
+        self.tint_alpha(KEYS[index % KEYS.len()], alpha)
     }
 }
 
@@ -117,5 +142,14 @@ mod tests {
     fn falls_back_when_theme_is_missing() {
         let palette = Palette::parse("");
         assert_eq!(palette.get("background"), 0x060b1e);
+    }
+
+    #[test]
+    fn keeps_palette_tones_available_as_tints() {
+        let palette = Palette::parse("accent = \"#7d82d9\"\nlighter_background = \"#131a3a\"\n");
+        assert_eq!(u32::from(palette.accent_alpha(1.0)), 0x7d82d9ff);
+        assert_eq!(u32::from(palette.surface_alpha(0.0)), 0x131a3a00);
+        assert_eq!(u32::from(palette.hue_alpha(0, 1.0)), 0x7d82d9ff);
+        assert_eq!(palette.hue_hex(0), 0x7d82d9);
     }
 }

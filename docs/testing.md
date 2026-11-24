@@ -14,7 +14,7 @@ onboarding changes config and service state).
 cargo test
 ```
 
-Expected: `40 passed` across `your-omarchy` (8) and `your-omarchy-core` (32), zero failures.
+Expected: `49 passed` across `your-omarchy` (14) and `your-omarchy-core` (35), zero failures.
 
 What they cover: pacman log parsing (installer sweeps vs user installs), screen-time buckets,
 agent token sums, clipboard host counting, plugin author detection, git language tallying, icon
@@ -78,10 +78,15 @@ Check in each deck:
 
 | Action | Expected |
 | --- | --- |
-| `→`, space, `j`, `l`, click | next slide, push-in animation, numbers count up |
-| `←`, `k`, `h` | previous slide |
+| `→`, space, `j`, `l`, click right half | next slide, push-in animation, numbers count up |
+| `←`, `k`, `h`, click left half | previous slide |
 | `home` / `end` | jump to the cover / finale |
 | `tab` | toggle the overview grid; click a tile to jump, `tab`/`esc` closes it |
+| story bar | one segment per slide; the current one fills over ~6s and advances |
+| hold `space` | autoplay pauses; releasing resumes at the same fill |
+| `p` / header toggle | autoplay off/on, header says `PAUSED` or `AUTOPLAY` |
+| heatmap hover | popover with full date, hour, minutes active, top apps |
+| spine dot hover | expanded popover with full date, title and detail |
 | `esc` | window closes (or leaves the overview first) |
 | footer dots | current slide is a long pill; decks longer than 20 keep first, last and current visible |
 | footer badge (week/month) | `N of M days measured` with an accent dot |
@@ -117,6 +122,30 @@ your-omarchy recap month --slide 2
 ```
 
 Expected: opens on the heatmap with `02 / 06` in the header.
+
+Terminal mode, over SSH or any plain TTY:
+
+```sh
+your-omarchy tui
+your-omarchy tui week
+your-omarchy recap week --cli
+```
+
+Expected: the same slides with ANSI colour, a progress bar, and single-key navigation. `space`
+pauses autoplay, `p` toggles it, `q` quits and restores the cursor. Piping the output
+(`your-omarchy tui | head`) prints plain text without escape codes.
+
+Plugin-contributed slide:
+
+```sh
+mkdir -p /tmp/yo/.config/omarchy/plugins/demo
+printf '%s' '{"title":"Demo","slides":[{"headline":"9 plugin facts","rows":[{"label":"Source","value":"wrapped.json"}]}]}' \
+  > /tmp/yo/.config/omarchy/plugins/demo/wrapped.json
+HOME=/tmp/yo your-omarchy
+```
+
+Expected: a `DEMO` card before the spine and finale. Replace `wrapped.json` with an executable
+`wrapped-provider` printing the same JSON and the card updates without reopening setup.
 
 ---
 
