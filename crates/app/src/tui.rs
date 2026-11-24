@@ -26,18 +26,18 @@ pub fn run(slides: &[Slide], palette: &Palette, start: usize) -> Result<(), Stri
     let guard = TerminalGuard::enter();
     if !ansi || !guard.raw {
         for (index, slide) in slides.iter().enumerate().skip(start) {
-            println!(
-                "{}",
-                render_frame(
-                    &frame(slide),
-                    index,
-                    slides.len(),
-                    0.0,
-                    palette,
-                    false,
-                    columns
-                )
+            let rendered = render_frame(
+                &frame(slide),
+                index,
+                slides.len(),
+                0.0,
+                palette,
+                false,
+                columns,
             );
+            if writeln!(io::stdout(), "{rendered}").is_err() {
+                break;
+            }
         }
         return Ok(());
     }
@@ -197,10 +197,10 @@ impl Drop for TerminalGuard {
                 .arg("sane")
                 .stderr(Stdio::null())
                 .status();
-            print!("\x1b[2J\x1b[H\x1b[?25h");
+            let _ = write!(io::stdout(), "\x1b[2J\x1b[H\x1b[?25h");
             let _ = io::stdout().flush();
         } else {
-            println!();
+            let _ = writeln!(io::stdout());
         }
     }
 }
