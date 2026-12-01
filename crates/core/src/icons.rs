@@ -319,16 +319,21 @@ fn index_entries(paths: &Paths) -> Index {
 
 fn desktop_entries(paths: &Paths) -> Vec<Entry> {
     let mut entries = Vec::new();
-    for dir in [
+    let mut dirs = vec![
         paths.home.join(".local/share/applications"),
         paths
             .home
             .join(".local/share/flatpak/exports/share/applications"),
-        PathBuf::from("/usr/share/applications"),
-        PathBuf::from("/usr/local/share/applications"),
-        PathBuf::from("/var/lib/flatpak/exports/share/applications"),
-        PathBuf::from("/var/lib/snapd/desktop/applications"),
-    ] {
+    ];
+    if paths.system_dirs() {
+        dirs.extend([
+            PathBuf::from("/usr/share/applications"),
+            PathBuf::from("/usr/local/share/applications"),
+            PathBuf::from("/var/lib/flatpak/exports/share/applications"),
+            PathBuf::from("/var/lib/snapd/desktop/applications"),
+        ]);
+    }
+    for dir in dirs {
         let Ok(read) = std::fs::read_dir(dir) else {
             continue;
         };
@@ -413,11 +418,15 @@ fn icon_path(paths: &Paths, icon: &str) -> Option<PathBuf> {
     let mut roots = vec![
         paths.home.join(".local/share/icons"),
         paths.home.join(".icons"),
-        PathBuf::from("/usr/share/icons"),
-        PathBuf::from("/var/lib/flatpak/exports/share/icons"),
-        paths.home.join(".local/share/flatpak/exports/share/icons"),
-        PathBuf::from("/var/lib/snapd/desktop/icons"),
     ];
+    if paths.system_dirs() {
+        roots.extend([
+            PathBuf::from("/usr/share/icons"),
+            PathBuf::from("/var/lib/flatpak/exports/share/icons"),
+            paths.home.join(".local/share/flatpak/exports/share/icons"),
+            PathBuf::from("/var/lib/snapd/desktop/icons"),
+        ]);
+    }
 
     // Vector first: Flea and RPCS3 only ship `scalable` icons, and a 32px PNG
     // would be a downgrade for apps that ship both.
@@ -453,10 +462,11 @@ fn icon_path(paths: &Paths, icon: &str) -> Option<PathBuf> {
     }
 
     // Last resort: the user's icon drop, then system pixmaps.
-    for dir in [
-        paths.home.join(".icons"),
-        PathBuf::from("/usr/share/pixmaps"),
-    ] {
+    let mut fallback = vec![paths.home.join(".icons")];
+    if paths.system_dirs() {
+        fallback.push(PathBuf::from("/usr/share/pixmaps"));
+    }
+    for dir in fallback {
         if let Some(candidate) = find_icon_file(&dir, file) {
             return Some(candidate);
         }

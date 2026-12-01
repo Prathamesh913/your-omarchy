@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone)]
 pub struct Paths {
     pub home: PathBuf,
+    /// Fixtures stay self-contained; a real install also reads system
+    /// applications and icon themes.
+    system: bool,
 }
 
 impl Paths {
@@ -11,11 +14,18 @@ impl Paths {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/"));
-        Self { home }
+        Self { home, system: true }
     }
 
     pub fn at(home: impl Into<PathBuf>) -> Self {
-        Self { home: home.into() }
+        Self {
+            home: home.into(),
+            system: false,
+        }
+    }
+
+    pub(crate) fn system_dirs(&self) -> bool {
+        self.system
     }
 
     pub fn pacman_log(&self) -> PathBuf {
