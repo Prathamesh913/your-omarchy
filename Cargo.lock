@@ -6921,7 +6921,7 @@ dependencies = [
 
 [[package]]
 name = "your-omarchy"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "gpui",
@@ -6931,7 +6931,7 @@ dependencies = [
 
 [[package]]
 name = "your-omarchy-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "resvg",
@@ -6941,7 +6941,7 @@ dependencies = [
 
 [[package]]
 name = "your-omarchy-track"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "libc",

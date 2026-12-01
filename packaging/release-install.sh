@@ -32,6 +32,9 @@ fi
 if [ -f "$here/update-theme-icon.py" ] && [ -d "$HOME/.config/omarchy/hooks/theme-set.d" ]; then
   install -Dm755 "$here/update-theme-icon.py" "$HOME/.config/omarchy/hooks/theme-set.d/20-your-omarchy-icon"
 fi
+if command -v python3 >/dev/null 2>&1 && [ -f "$here/update-theme-icon.py" ]; then
+  python3 "$here/update-theme-icon.py" || true
+fi
 
 systemctl --user daemon-reload || true
 if command -v update-desktop-database >/dev/null 2>&1; then

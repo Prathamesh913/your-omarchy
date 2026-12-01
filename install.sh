@@ -17,6 +17,9 @@ install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/your-o
 if [ -d ~/.config/omarchy/hooks/theme-set.d ]; then
   install -Dm755 scripts/update-theme-icon.py ~/.config/omarchy/hooks/theme-set.d/20-your-omarchy-icon
 fi
+if command -v python3 >/dev/null 2>&1; then
+  python3 scripts/update-theme-icon.py || true
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database ~/.local/share/applications || true
 fi
