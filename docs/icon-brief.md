@@ -5,7 +5,7 @@ no gradient, no shadow, no text. It is the simplest element that still belongs
 to the product: Your Omarchy starts with Y, and the launcher already carries the
 name.
 
-![The icon](../assets/icon.svg)
+![The icon](icon.png)
 
 ## Why this replaced the old mark
 
