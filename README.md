@@ -10,7 +10,7 @@
 ![The week deck](docs/week.png)
 
 A week is short and comparative. A month adds packages and plugins. The year is the full
-**Omarchy Wrapped**: the day you wiped the disk, the 795-package day, the plugins you wrote, the
+**Wrapped**: the day you wiped the disk, the 795-package day, the plugins you wrote, the
 heatmap of every hour, and a share card you can post.
 
 ## Install
@@ -22,7 +22,7 @@ Download the latest `your-omarchy-*-x86_64-linux.tar.gz` from
 
 ```sh
 tar xzf your-omarchy-*-x86_64-linux.tar.gz
-cd your-omarchy-*
+cd your-omarchy-*/
 ./install.sh
 ```
 
@@ -46,6 +46,41 @@ cd your-omarchy
 Needs `cargo` and the usual GPUI build dependencies (`libwayland-dev`, `libxkbcommon-dev`,
 `libvulkan-dev`, `libfontconfig1-dev`).
 
+### Set it up with your agent
+
+If you use Claude Code, Codex, Gemini CLI or any other agent with shell access, paste this
+block. It installs the binaries, verifies the machine, and stops before anything private is
+enabled:
+
+```text
+Set up "Your Omarchy" (https://github.com/prathamesh913/your-omarchy) on this Omarchy machine.
+
+Rules:
+- Do not upload, sync or publish anything. This app is local-only.
+- Do not enable focus tracking, window titles or reminders. I will grant consent myself.
+- Ask me before running sudo, and do not touch config outside ~/.local, ~/.config/your-omarchy and the systemd/launcher entries this install needs.
+
+Steps:
+1. Confirm this is Omarchy on Hyprland. Show `hyprctl version` and the Omarchy version.
+2. Install the latest release (no Rust toolchain needed):
+   gh release download --repo prathamesh913/your-omarchy --pattern '*x86_64-linux.tar.gz'
+   tar xzf your-omarchy-*-x86_64-linux.tar.gz
+   cd your-omarchy-*/
+   ./install.sh
+   If `gh` is unavailable, use the latest tarball from
+   https://github.com/prathamesh913/your-omarchy/releases/latest with curl.
+   Only if no release exists, fall back to:
+   git clone https://github.com/prathamesh913/your-omarchy
+   cd your-omarchy && ./install.sh
+   For the source fallback, install the build dependencies listed in the README first.
+3. Run `your-omarchy doctor` and show me the complete output.
+4. Stop here. Do not run `your-omarchy setup` and do not start the tracker. Tell me to run
+   `your-omarchy setup` myself so I can choose what to share.
+```
+
+The expanded version, with failure handling and a checklist, is in
+[docs/agent-setup.md](docs/agent-setup.md).
+
 ### What `install.sh` does
 
 - installs `your-omarchy` and `your-omarchy-track` into `~/.local/bin`
@@ -60,17 +95,37 @@ It deliberately **does not start the tracker**. That happens in setup, after you
 
 ![Setup](docs/setup.png)
 
-Four steps:
+Five steps:
 
 1. **What this is** — a source audit for this machine: Omarchy version, pacman log, repos, screen
    time, plugins, days recorded.
 2. **Consent** — focus tracking, window titles (**off** by default: titles leak URLs and file
    names), and a Monday reminder. Accepting starts `your-omarchy-track`; declining leaves it off.
-3. **History** — folds pacman, git, screen-time buckets and plugin dates into daily files, tagged
+3. **Where's your code?** — shows every folder already scanned (`~/Projects`, `~/dev`, `~/.t3/projects`, …)
+   with its repository count, and lets you type extra roots (a second drive, a client folder,
+   a monorepo). They land in `project_dirs` in the config.
+4. **History** — folds pacman, git, screen-time buckets and plugin dates into daily files, tagged
    as *backfilled*.
-4. **Ready** — opens whichever period has the most to say.
+5. **Ready** — opens whichever period has the most to say.
 
 `your-omarchy setup` runs it again. `esc` skips it and enables nothing.
+
+### Settings & permissions
+
+Press **`s`** in any deck (or run `your-omarchy --settings`) to reopen the consent sheet:
+
+![Settings and permissions](docs/settings.png)
+
+The three switches are live, not a summary: focus tracking enables/disables
+`your-omarchy-track`, window titles rewrites the config, and the weekly reminder
+enables/disables the timer. The sheet also shows the retention window, how many days are
+stored, and where. Permissions you cannot revoke are not permissions.
+
+The same sheet has **Code roots**: every folder scanned for git repositories, with its repo count,
+and **`r`** to add another one (validated and saved to `project_dirs` immediately).
+
+It also has **Replay**: *Yearly Wrapped* rebuilds the full year, *Week 47* replays the most recent
+week that actually has data.
 
 ## The decks
 
@@ -89,8 +144,9 @@ your-omarchy recap month --period 2026-10
 
 `←` `→` or space to move, click the edges to step back or forward, `esc` closes. Slides have a
 story timer: the segmented bar fills over six seconds and moves on by itself. `space` pauses while
-held and `p` toggles autoplay. Numbers count up; rows arrive one after another. Every store-backed
-deck carries a footer badge — `1 of 7 days measured` — so a backfilled guess never looks measured.
+held and `p` toggles autoplay. Numbers count up; rows arrive one after another. Week and month
+decks carry a footer badge — `1 of 7 days measured` — and the yearly deck says
+`live sources · since <date>`, so a backfilled guess never looks measured.
 
 Hover a heatmap cell to see its date, hour, minutes active and that day's busiest apps. Hover a dot
 on the year's timeline to expand its full date and detail.
@@ -157,6 +213,28 @@ to `~/Pictures/your-omarchy`.
   <img src="docs/week-card.png" width="45%" alt="Weekly share card">
 </p>
 
+## Archetypes
+
+The yearly deck gives you one of **nine** archetypes. They are not a horoscope: each one is
+scored from a different kind of evidence, and the highest score wins. A machine with no history
+gets a plain fresh-install readout instead of a made-up personality.
+
+| Archetype | What moves it |
+| --- | --- |
+| The Rice Demon | keybinds and theme/wallpaper rotation |
+| The Nocturnal Architect | late-night screen time plus commits |
+| The Bleeding-Edge Cultist | install/upgrade churn and AUR packages |
+| The Deep-Focus Monolith | one app taking most of your focus time |
+| The AI Synthesist | agent tokens and the number of active agents |
+| The Minimalist Hermit | a small package set, few keybinds, terminal-heavy work |
+| The Gamer | share of focus time in games |
+| The Builder | authored commit volume |
+| The Automator | shell command volume |
+
+Weekly and monthly decks use the same nine, but only the signals they can actually measure in
+that period (focus, screen time, commits, installs, agents). They never claim to know your
+keybind count or package count from a week they did not observe.
+
 ## What it reads
 
 Everything is local. No network calls, nothing uploaded, no account.
@@ -167,11 +245,12 @@ Everything is local. No network calls, nothing uploaded, no account.
 | Oldest plugin, plugins you wrote | `~/.config/omarchy/plugins/*/manifest.json` |
 | Screen-time heatmap | `~/.local/state/screentime.json` (omasot plugin) |
 | Focus time per app | `your-omarchy-track` → `~/.local/state/your-omarchy/` |
-| Commits, languages, repos | `~/Projects/*/.git`, filtered by your `git user.name` |
+| Commits, projects, churn | `~/Projects/*/.git`, authored commits only, worktrees deduplicated |
 | Terminal habits | `~/.bash_history`, `~/.zsh_history`, `~/.local/share/fish/fish_history` |
 | Keybinds, theme, toolkit | `~/.config/hypr/`, `~/.config/omarchy/`, `lazy-lock.json`, `fc-list` |
-| Clipboard history | `~/.local/state/omarchy/clipboard-history.json` |
+| Clipboard history and copy counts | `~/.local/state/omarchy/clipboard-history.json` (Omarchy keeps the latest 500; the tracker counts new entries) |
 | AI co-pilots | `~/.local/state/omarchy/agents/usage/*.json` |
+| Music | MPRIS players on the session bus, identity included |
 
 A full audit, including which numbers are lower bounds, is in
 [docs/data-sources.md](docs/data-sources.md).
@@ -188,6 +267,11 @@ because screen time and agent usage only keep ~30 days. So Your Omarchy keeps it
   daily/2026-11-22.json   per-day rollup, kept forever (~3 KB/day)
 ```
 
+Raw intervals (`events.jsonl`) are pruned after 90 days; **daily rollups are never pruned**. The
+yearly slides read the rollups — most-used apps, workspace time and the longest flow are all kept
+per day — so a December recap still describes January. Raw events are only used for recomputing
+recent detail and for the pre-rollup fallback.
+
 Every field records how it got there:
 
 ```json
@@ -203,7 +287,9 @@ second. Idle and lock come from `loginctl`.
 ## CLI
 
 ```
-your-omarchy [--windowed] [--slide N]
+your-omarchy [--windowed] [--slide N] [--no-animate]
+your-omarchy --version
+your-omarchy --settings
 your-omarchy recap week|month|year [--period DATE] [--export PATH [--format FORMAT]]
 your-omarchy tui [week|month|year] [--period DATE]
 your-omarchy recap week|month|year --cli
@@ -243,6 +329,8 @@ store_titles = false
 weekly_notice = true
 # Raw events are pruned after this many days; daily rollups are kept forever.
 retention_days = 90
+# Animate slide transitions. Off for reduced motion.
+animate = true
 ```
 
 ## Requirements
@@ -254,7 +342,7 @@ retention_days = 90
 ## Development
 
 ```sh
-cargo test        # 106 tests: parsers, store, periods, summaries, archetypes, cards, TUI, track
+cargo test        # 123 tests: parsers, store, periods, summaries, archetypes, cards, TUI, track
 cargo fmt --all
 cargo clippy --workspace -- -D warnings
 scripts/package-release.sh 0.1.0   # builds the release tarball
@@ -272,9 +360,10 @@ A manual QA script for every surface is in [docs/testing.md](docs/testing.md).
 ## Publishing a release
 
 1. Bump `version` in the root `Cargo.toml` under `[workspace.package]`.
-2. `git tag v0.1.0 && git push origin v0.1.0` — CI builds the tarball and attaches it to the
+2. Push `main` first; CI runs the test suite on it.
+3. `git tag v0.1.0 && git push origin v0.1.0` — CI builds the tarball and attaches it to the
    release with notes generated from commits.
-3. Upload `docs/social-preview.png` in the repository settings for link previews.
+4. Upload `docs/social-preview.png` in the repository settings for link previews.
 
 Local dry run: `./scripts/package-release.sh 0.1.0`.
 

@@ -24,13 +24,17 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor 2>/dev/null || true
 fi
 
-if [ ! -f ~/.config/your-omarchy/config.toml ]; then
-  install -Dm644 /dev/null ~/.config/your-omarchy/config.toml
-  cat > ~/.config/your-omarchy/config.toml <<'CFG'
+if [ ! -f "$HOME/.config/your-omarchy/config.toml" ]; then
+  install -Dm644 /dev/null "$HOME/.config/your-omarchy/config.toml"
+  cat > "$HOME/.config/your-omarchy/config.toml" <<'CFG'
 # Window titles can contain URLs and file names, so they are off by default.
 store_titles = false
+# Monday morning nudge when last week's recap is ready.
+weekly_notice = true
 # Raw events are pruned after this many days; daily rollups are kept forever.
 retention_days = 90
+# Animate slide transitions. Off for reduced motion.
+animate = true
 CFG
 fi
 

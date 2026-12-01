@@ -6,7 +6,7 @@ use crate::paths::Paths;
 
 /// Per-day, per-hour minutes of screen-on time, written by the `omasot` plugin.
 /// The plugin keeps roughly 30 days, so every number here is "tracked since".
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Screen {
     /// Raw buckets: date -> hour -> minutes.
     pub days: Days,

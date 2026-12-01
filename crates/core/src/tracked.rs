@@ -20,7 +20,7 @@ impl FocusInterval {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct AppUsage {
     pub app: String,
     pub seconds: u64,
@@ -68,7 +68,10 @@ pub fn summarize(intervals: &[FocusInterval]) -> Vec<AppUsage> {
 
     for interval in intervals {
         let seconds = interval.seconds();
-        if seconds < 2 || IGNORED.contains(&interval.app.to_lowercase().as_str()) {
+        if seconds < 2
+            || crate::text::is_self_app(&interval.app)
+            || IGNORED.contains(&interval.app.to_lowercase().as_str())
+        {
             continue;
         }
         match usage.iter_mut().find(|u| u.app == interval.app) {

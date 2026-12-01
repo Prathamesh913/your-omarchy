@@ -298,6 +298,36 @@ tracking, then `enter`. Expected: the history screen shows the real systemd erro
 
 ---
 
+## 5b. Settings & permissions
+
+From any deck, press `s` (or launch `your-omarchy --settings`). Expected: the consent sheet
+reopens over the deck with the three switches reflecting reality, not just the config file.
+
+| Test | Expected |
+| --- | --- |
+| Press `2` | titles flip, message confirms, `store_titles` changes in the config |
+| Press `1` | tracker goes `inactive` in `systemctl --user is-active`, titles row greys out with "Needs focus tracking" |
+| Press `1` again | tracker returns to `active` |
+| Press `3` | `your-omarchy-weekly.timer` enables/disables, config follows |
+| Press `r`, type `/tmp`, enter | root appears with `0 repos`, `project_dirs` gains `/tmp` |
+| Press `r`, type `/nope`, enter | inline "No folder at /nope." |
+| `esc` while editing | leaves the field without closing the sheet |
+| Press `y` | a fresh yearly deck opens in the same window |
+| Press `w` | the latest completed week with data opens, footer badge included |
+| `esc` / `s` | closes the sheet and resumes autoplay |
+
+## 5c. Project folders
+
+In `your-omarchy setup`, the third step lists detected roots with repository counts.
+
+| Test | Expected |
+| --- | --- |
+| Read the list | `~/Projects`, `~/dev`, `~/.t3/projects` … each with a count |
+| Type `/tmp` and press enter | the row appears with `0 repositories`; `project_dirs` in config gains `/tmp` |
+| Type `/nope` and press enter | inline "No folder at /nope." and no config change |
+| Backspace | edits the field |
+| Enter on an empty field | continues to history |
+
 ## 6. Share cards
 
 ```sh
@@ -360,10 +390,13 @@ tar -xzf dist/your-omarchy-*-x86_64-linux.tar.gz -C /tmp/release
 HOME=/tmp/reltest /tmp/release/your-omarchy-0.1.0/install.sh
 ls /tmp/reltest/.local/bin
 HOME=/tmp/reltest /tmp/reltest/.local/bin/your-omarchy doctor | head -3
+HOME=/tmp/reltest /tmp/reltest/.local/bin/your-omarchy --version
+cat /tmp/reltest/.config/your-omarchy/config.toml
 ```
 
-Expected: both binaries, the units, the `.desktop` file and the icon under `/tmp/reltest`, and a
-working `doctor` that reports an empty store.
+Expected: both binaries, the units, the `.desktop` file, the icon and a config file under
+`/tmp/reltest`; `--version` prints `0.1.0`; `doctor` reports the backfilled days from the host's
+pacman log, not an empty store.
 
 The GitHub workflow at `.github/workflows/release.yml` builds this tarball on every `v*` tag and
 attaches it to the release.

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use chrono::{DateTime, FixedOffset, Local};
+use chrono::{DateTime, Datelike, FixedOffset, Local};
 
 use crate::paths::Paths;
 use crate::store::{FlowSession, Store};
@@ -10,9 +10,11 @@ use crate::{
 };
 
 /// Everything the slides can talk about, collected once at startup.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Wrapped {
     pub hostname: String,
+    /// The year this recap covers, if filtered. `None` means "all time".
+    pub year: Option<i32>,
     pub installed_at: Option<DateTime<FixedOffset>>,
     pub pacman: Pacman,
     pub plugins: Plugins,
@@ -32,12 +34,22 @@ pub struct Wrapped {
     pub media_seconds: u64,
     pub media_artists: Vec<(String, u64)>,
     pub media_titles: Vec<(String, u64)>,
+    pub media_players: Vec<(String, u64)>,
+    /// Clipboard entries observed since tracking began.
+    pub clipboard_copies: u64,
 }
 
 impl Wrapped {
-    pub fn load(paths: &Paths) -> Self {
-        Self {
+    pub fn load(paths: &Paths, year: Option<i32>) -> Self {
+        // Try the cache first: if no input file changed, skip the expensive
+        // collectors (git alone is ~5s on a real machine).
+        if let Some(cached) = Self::load_cached(paths) {
+            return cached;
+        }
+
+        let wrapped = Self {
             hostname: String::new(),
+            year,
             installed_at: None,
             pacman: Pacman::default(),
             plugins: Plugins::default(),
@@ -53,12 +65,116 @@ impl Wrapped {
             media_seconds: 0,
             media_artists: Vec::new(),
             media_titles: Vec::new(),
+            media_players: Vec::new(),
+            clipboard_copies: 0,
         }
-        .fill(paths)
+        .fill(paths);
+
+        Self::save_cached(paths, &wrapped);
+        wrapped
+    }
+
+    /// Load from cache if the inputs haven't changed.
+    fn load_cached(paths: &Paths) -> Option<Self> {
+        let cache_path = paths.home.join(".cache/your-omarchy/wrapped.json");
+        let hash_path = paths.home.join(".cache/your-omarchy/wrapped.hash");
+        let raw = std::fs::read_to_string(&cache_path).ok()?;
+        let cached_hash = std::fs::read_to_string(&hash_path).ok()?;
+        let current_hash = Self::input_hash(paths);
+        if cached_hash.trim() != current_hash {
+            return None;
+        }
+        serde_json::from_str(&raw).ok()
+    }
+
+    /// Save to cache.
+    fn save_cached(paths: &Paths, wrapped: &Self) {
+        let cache_dir = paths.home.join(".cache/your-omarchy");
+        let _ = std::fs::create_dir_all(&cache_dir);
+        if let Ok(raw) = serde_json::to_string(wrapped) {
+            let _ = std::fs::write(cache_dir.join("wrapped.json"), raw);
+            let _ = std::fs::write(cache_dir.join("wrapped.hash"), Self::input_hash(paths));
+        }
+    }
+
+    /// Hash of all input file mtimes. If any file changes, the hash changes.
+    fn input_hash(paths: &Paths) -> String {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+
+        // Key files
+        for path in [
+            paths.pacman_log(),
+            paths.screentime(),
+            paths.bash_history(),
+            paths.xbel(),
+            paths.theme_name(),
+            paths.hypr_dir().join("bindings.conf"),
+            paths.clipboard_history(),
+        ] {
+            if let Ok(meta) = std::fs::metadata(&path) {
+                if let Ok(t) = meta.modified() {
+                    t.hash(&mut hasher);
+                }
+                meta.len().hash(&mut hasher);
+            }
+            path.hash(&mut hasher);
+        }
+
+        // Directories: hash their mtime
+        for dir in [
+            paths.plugins_dir(),
+            paths.agent_usage_dir(),
+            paths.hypr_dir(),
+            paths.omarchy_config(),
+        ] {
+            if let Ok(meta) = std::fs::metadata(&dir) {
+                if let Ok(t) = meta.modified() {
+                    t.hash(&mut hasher);
+                }
+            }
+        }
+
+        // Git repos: hash the HEAD of each repo
+        if let Ok(entries) = std::fs::read_dir(paths.home.join("Projects")) {
+            for entry in entries.flatten() {
+                let repo = entry.path();
+                if repo.join(".git").exists() {
+                    let head = repo.join(".git").join("HEAD");
+                    if let Ok(meta) = std::fs::metadata(&head) {
+                        if let Ok(t) = meta.modified() {
+                            t.hash(&mut hasher);
+                        }
+                    }
+                    // Also hash the refs
+                    let refs = repo.join(".git").join("refs");
+                    if let Ok(meta) = std::fs::metadata(&refs) {
+                        if let Ok(t) = meta.modified() {
+                            t.hash(&mut hasher);
+                        }
+                    }
+                }
+            }
+        }
+
+        format!("{}", hasher.finish())
     }
 
     fn fill(mut self, paths: &Paths) -> Self {
         self.pacman = pacman::parse_files(paths);
+        if let Some(year) = self.year {
+            self.pacman
+                .per_day
+                .retain(|day, _| chrono::Datelike::year(day) == year);
+            self.pacman.installs = self.pacman.per_day.values().sum();
+            self.pacman.busiest_day = self
+                .pacman
+                .per_day
+                .iter()
+                .max_by_key(|(_, count)| **count)
+                .map(|(day, count)| (*day, *count));
+        }
         // No usable log (or every generation rotated away): the filesystem still
         // remembers roughly when the disk was written.
         self.installed_at = self
@@ -66,21 +182,57 @@ impl Wrapped {
             .installed_at
             .or_else(|| filesystem_installed_at(paths));
         self.plugins = plugins::collect(paths);
+        if let Some(year) = self.year {
+            self.plugins.all.retain(|p| {
+                p.installed_at
+                    .map(|at| at.with_timezone(&Local).year() == year)
+                    .unwrap_or(false)
+            });
+            self.plugins.authored.retain(|p| {
+                p.installed_at
+                    .map(|at| at.with_timezone(&Local).year() == year)
+                    .unwrap_or(false)
+            });
+        }
         self.screen = screentime::collect(paths);
+        if let Some(year) = self.year {
+            self.screen
+                .days
+                .retain(|day, _| chrono::Datelike::year(day) == year);
+            self.screen.total_minutes = self.screen.days.values().flat_map(|h| h.values()).sum();
+            self.screen.days_tracked = self.screen.days.len();
+        }
         self.agents = agents::collect(paths);
         self.shell = shell::collect(paths);
         self.system = system::collect(paths);
-        self.git = git::collect(paths);
-        self.apps = tracked::collect(paths);
+        self.git = git::collect(paths, self.year);
 
         let store = Store::at(paths.your_omarchy_state());
-        let days = store.days();
+        let mut days = store.days();
+        if let Some(year) = self.year {
+            days.retain(|day| day.date.year() == year);
+        }
+
+        // Daily rollups are kept forever; raw events are pruned after 90 days.
+        // Use the durable copy whenever it exists so the yearly deck really does
+        // describe the year.
+        let daily_apps = summary::focus_apps(&days);
+        self.apps = if daily_apps.is_empty() {
+            tracked::collect(paths)
+        } else {
+            daily_apps
+                .into_iter()
+                .map(|(app, seconds)| tracked::AppUsage { app, seconds })
+                .collect()
+        };
         self.workspaces = summary::workspace_totals(&days);
         self.workspace_roles = summary::workspace_roles(&days);
         self.media_seconds = days.iter().map(|day| day.media_seconds).sum();
         self.media_artists = summary::media_artists(&days);
         self.media_titles = summary::media_titles(&days);
-        self.longest_flow = store.longest_flow();
+        self.media_players = summary::media_players(&days);
+        self.clipboard_copies = days.iter().map(|day| day.clipboard_copies as u64).sum();
+        self.longest_flow = summary::longest_flow(&days).or_else(|| store.longest_flow());
 
         self.hostname = self.system.hostname.clone();
         self

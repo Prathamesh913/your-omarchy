@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use your_omarchy_core::text::thousands;
+use your_omarchy_core::text::{span_seconds, thousands};
 
 use crate::slides::Slide;
 use crate::theme::Palette;
@@ -267,7 +267,7 @@ fn frame(slide: &Slide) -> Frame {
         } => Frame {
             kicker,
             big: vec![format!("{} packages later", thousands(*installs))],
-            caption: format!("{apps} desktop apps still fighting for a spot in the launcher."),
+            caption: format!("{apps} apps found in the launcher."),
             rows: vec![
                 ("Installed".into(), thousands(*installs)),
                 ("Upgraded".into(), thousands(*upgrades)),
@@ -297,15 +297,24 @@ fn frame(slide: &Slide) -> Frame {
         Slide::Shipped {
             commits,
             repos,
+            projects,
             top,
             languages,
             last,
         } => {
             let mut rows: Vec<(String, String)> = top
                 .iter()
-                .map(|(name, count)| (name.clone(), format!("{count} commits")))
+                .map(|(name, count, checkouts)| {
+                    let detail = if *checkouts > 1 {
+                        format!("{count} commits · {checkouts} checkouts")
+                    } else {
+                        format!("{count} commits")
+                    };
+                    (name.clone(), detail)
+                })
                 .collect();
-            rows.push(("Repos".into(), repos.to_string()));
+            rows.push(("Projects".into(), projects.to_string()));
+            rows.push(("Checkouts".into(), repos.to_string()));
             rows.push((
                 "Languages".into(),
                 languages
@@ -317,7 +326,9 @@ fn frame(slide: &Slide) -> Frame {
             Frame {
                 kicker,
                 big: vec![format!("{} commits", thousands(*commits))],
-                caption: format!("across {repos} repos. Your last one landed {last}."),
+                caption: format!(
+                    "across {projects} projects ({repos} checkouts). Your last one landed {last}."
+                ),
                 rows,
             }
         }
@@ -328,7 +339,7 @@ fn frame(slide: &Slide) -> Frame {
         } => {
             let mut rows: Vec<(String, String)> = modifiers
                 .iter()
-                .map(|(name, count)| (format!("modifier {name}"), count.to_string()))
+                .map(|(name, count)| (format!("modifier {name}"), format!("{count} of {total}")))
                 .collect();
             rows.extend(
                 actions
@@ -362,19 +373,40 @@ fn frame(slide: &Slide) -> Frame {
             items,
             images,
             domains,
+            copies,
         } => Frame {
             kicker,
-            big: vec![thousands(*items)],
-            caption: format!("of the last 500 kept. {images} of them were screenshots."),
+            big: vec![thousands(if *copies > 0 { *copies } else { *items })],
+            caption: if *copies > 0 {
+                format!(
+                    "copied since tracking began. {images} of the retained 500 were screenshots."
+                )
+            } else {
+                format!(
+                    "kept — Omarchy only keeps the latest 500, so this is a window, not a total. {images} of them were screenshots."
+                )
+            },
             rows: domains
                 .iter()
                 .map(|(host, count)| (host.clone(), format!("{count}×")))
                 .collect(),
         },
-        Slide::FirstPlugin { name, author, date } => Frame {
+        Slide::FirstPlugin {
+            name,
+            author,
+            date,
+            has_more,
+        } => Frame {
             kicker,
             big: vec![name.clone()],
-            caption: format!("{author} · {date}. It would not be the last."),
+            caption: format!(
+                "{author} · {date}.{}",
+                if *has_more {
+                    " It would not be the last."
+                } else {
+                    ""
+                }
+            ),
             rows: Vec::new(),
         },
         Slide::Garden { rows, installed } => Frame {
@@ -469,7 +501,6 @@ fn frame(slide: &Slide) -> Frame {
         Slide::Aesthetic {
             theme,
             themes,
-            binds,
             edits,
         } => Frame {
             kicker,
@@ -477,7 +508,6 @@ fn frame(slide: &Slide) -> Frame {
             caption: "And the look you landed on.".into(),
             rows: vec![
                 ("Themes tried".into(), themes.clone()),
-                ("Custom keybinds".into(), binds.clone()),
                 ("Config files edited".into(), edits.clone()),
             ],
         },
@@ -524,6 +554,26 @@ fn frame(slide: &Slide) -> Frame {
             caption: caption.clone(),
             rows: Vec::new(),
         },
+        Slide::Desks {
+            headline,
+            caption,
+            rows,
+        } => Frame {
+            kicker,
+            big: vec![headline.clone()],
+            caption: caption.clone(),
+            rows: rows
+                .iter()
+                .map(|(workspace, duration, app, _)| {
+                    let detail = if app.is_empty() {
+                        duration.clone()
+                    } else {
+                        format!("{duration} · mostly {app}")
+                    };
+                    (workspace.clone(), detail)
+                })
+                .collect(),
+        },
         Slide::Rows {
             headline,
             caption,
@@ -566,6 +616,23 @@ fn frame(slide: &Slide) -> Frame {
                 "systemctl --user enable --now your-omarchy-track".into(),
             )],
         },
+        Slide::WorkVsPlay {
+            play_seconds,
+            work_seconds: _,
+            top_games,
+        } => Frame {
+            kicker,
+            big: vec![format!("{} play", span_seconds(*play_seconds))],
+            caption: format!(
+                "{} of focused time was play. The rest was work.",
+                span_seconds(*play_seconds)
+            ),
+            rows: top_games
+                .iter()
+                .map(|(game, time)| (game.clone(), time.clone()))
+                .collect(),
+        },
+
         Slide::Finale {
             rows,
             year,
@@ -578,13 +645,12 @@ fn frame(slide: &Slide) -> Frame {
         },
         Slide::Archetype {
             title,
-            badge,
             tagline,
             criteria,
             quote,
         } => Frame {
             kicker,
-            big: vec![format!("{badge} {title}")],
+            big: vec![title.clone()],
             caption: tagline.clone(),
             rows: criteria
                 .iter()

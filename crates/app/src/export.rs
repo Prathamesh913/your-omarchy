@@ -442,7 +442,7 @@ fn year_card(wrapped: &Wrapped) -> Card {
     }
 
     Card {
-        kicker: format!("OMARCHY WRAPPED {year}"),
+        kicker: format!("YOUR OMARCHY {year}"),
         big: year.to_string(),
         subtitle: format!("{days} days of Omarchy. The receipts."),
         greeting: format!("{}, {} at heart.", slides::user_name(), profile.title()),
@@ -808,7 +808,7 @@ mod tests {
         let card = render_year(&Wrapped::default(), &palette(), Format::Terminal);
         assert!(card.starts_with('╭'));
         assert!(card.contains("╰"));
-        assert!(card.contains("OMARCHY WRAPPED"));
+        assert!(card.contains("YOUR OMARCHY"));
         assert!(card.contains("\x1b[38;2;"));
     }
 

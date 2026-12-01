@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use crate::paths::Paths;
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Shell {
     pub commands: usize,
     pub top_commands: Vec<(String, usize)>,
@@ -311,10 +311,13 @@ fn hosts_in(text: &str) -> Vec<String> {
             .split_once("://")
             .map(|(_, tail)| tail)
             .unwrap_or(after);
-        let host = after
-            .split(['/', ' ', '?', '#', '"'])
+        let raw_host = after
+            .split(['/', ' ', '?', '#', '"', '`', ',', ';', ')', '(', '<', '>'])
             .next()
-            .unwrap_or("")
+            .unwrap_or("");
+        // Strip any trailing character that is not valid in a hostname.
+        let host = raw_host
+            .trim_end_matches(|ch: char| !ch.is_alphanumeric() && ch != '-' && ch != '.')
             .trim_start_matches("www.")
             .to_lowercase();
         if !host.is_empty() && host.contains('.') {

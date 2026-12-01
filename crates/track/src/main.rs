@@ -6,6 +6,7 @@
 //! session bus. The loop only wakes for an event, a reconnect, or the periodic
 //! flush.
 
+mod clipboard;
 mod hypr;
 mod idle;
 mod media;
@@ -15,7 +16,9 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, NaiveDate, Timelike};
-use your_omarchy_core::store::{load_config, Config, Day, Event, Store, MEASURED};
+use your_omarchy_core::store::{
+    load_config, Config, Day, Event, Store, FLOW_GAP_MINUTES, MEASURED,
+};
 use your_omarchy_core::Paths;
 
 const FLUSH: Duration = Duration::from_secs(15);
@@ -25,6 +28,8 @@ enum Signal {
     Hypr(String),
     Idle(bool),
     Media(media::NowPlaying),
+    /// New clipboard entries observed since the previous poll.
+    Clipboard(u32),
     /// The Hyprland stream dropped; close any open intervals.
     HyprDown,
 }
@@ -49,6 +54,7 @@ fn main() {
     hypr::watch(tx.clone());
     idle::watch(tx.clone());
     media::watch(tx.clone());
+    clipboard::watch(paths.clone(), tx.clone());
 
     let mut tracker = Tracker::new(store, config);
     tracker.run(rx);
@@ -58,6 +64,15 @@ struct Open {
     name: String,
     title: String,
     start: DateTime<Local>,
+}
+
+/// The unbroken-focus session currently building. Sessions tolerate gaps under
+/// `FLOW_GAP_MINUTES`, matching how the store derives them from events.
+struct Flow {
+    start: DateTime<Local>,
+    end: DateTime<Local>,
+    seconds: u64,
+    apps: BTreeMap<String, u64>,
 }
 
 struct Tracker {
@@ -74,6 +89,9 @@ struct Tracker {
     media_seconds: u64,
     media_artists: BTreeMap<String, u64>,
     media_titles: BTreeMap<String, u64>,
+    media_players: BTreeMap<String, u64>,
+    clipboard_copies: u32,
+    flow: Option<Flow>,
 }
 
 impl Tracker {
@@ -97,6 +115,9 @@ impl Tracker {
             media_seconds: 0,
             media_artists: BTreeMap::new(),
             media_titles: BTreeMap::new(),
+            media_players: BTreeMap::new(),
+            clipboard_copies: 0,
+            flow: None,
         };
         tracker.load_day(date);
         tracker
@@ -111,6 +132,10 @@ impl Tracker {
         self.media_seconds = self.day.media_seconds;
         self.media_artists = self.day.media_artists.clone();
         self.media_titles = self.day.media_titles.clone();
+        self.media_players = self.day.media_players.clone();
+        self.clipboard_copies = self.day.clipboard_copies;
+        // A session does not survive the day boundary in the rollup.
+        self.flow = None;
     }
 
     fn run(&mut self, rx: Receiver<Signal>) {
@@ -127,6 +152,11 @@ impl Tracker {
                 Ok(Signal::Hypr(line)) => self.handle(&line),
                 Ok(Signal::Idle(idle)) => self.set_idle(idle),
                 Ok(Signal::Media(now_playing)) => self.now_playing = Some(now_playing),
+                Ok(Signal::Clipboard(copies)) => {
+                    self.clipboard_copies = self.clipboard_copies.saturating_add(copies);
+                    self.day.clipboard_copies = self.clipboard_copies;
+                    self.dirty = true;
+                }
                 Ok(Signal::HyprDown) => self.close_all(),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
@@ -266,6 +296,12 @@ impl Tracker {
                     if !playing.title.is_empty() {
                         *self.media_titles.entry(playing.title.clone()).or_default() += 1;
                     }
+                    if !playing.player.is_empty() {
+                        *self
+                            .media_players
+                            .entry(playing.player.clone())
+                            .or_default() += 1;
+                    }
                     self.dirty = true;
                 }
             }
@@ -292,6 +328,7 @@ impl Tracker {
         self.day.media_seconds = self.media_seconds;
         self.day.media_artists = self.media_artists.clone();
         self.day.media_titles = self.media_titles.clone();
+        self.day.media_players = self.media_players.clone();
         if self.media_seconds > 0 {
             self.day.sources.insert("media".into(), MEASURED.into());
         }
@@ -350,11 +387,59 @@ impl Tracker {
         let seconds = event.seconds();
         if seconds >= 1 {
             self.day.add_focus(&open.name, seconds as u64);
+            self.track_flow(&open.name, open.start, now, seconds as u64);
             if let Some(workspace) = &self.workspace {
                 self.day
                     .add_workspace_focus(&workspace.name, &open.name, seconds as u64);
             }
             let _ = self.store.append_event(&event);
+            self.dirty = true;
+        }
+    }
+
+    fn track_flow(
+        &mut self,
+        app: &str,
+        start: DateTime<Local>,
+        end: DateTime<Local>,
+        seconds: u64,
+    ) {
+        let continues = self
+            .flow
+            .as_ref()
+            .map(|flow| (start - flow.end).num_minutes() < FLOW_GAP_MINUTES)
+            .unwrap_or(false);
+
+        if continues {
+            if let Some(flow) = self.flow.as_mut() {
+                flow.end = end;
+                flow.seconds += seconds;
+                *flow.apps.entry(app.to_string()).or_default() += seconds;
+            }
+        } else {
+            let mut apps = BTreeMap::new();
+            apps.insert(app.to_string(), seconds);
+            self.flow = Some(Flow {
+                start,
+                end,
+                seconds,
+                apps,
+            });
+        }
+
+        let Some(flow) = &self.flow else {
+            return;
+        };
+        if flow.seconds > self.day.longest_flow_seconds {
+            self.day.longest_flow_seconds = flow.seconds;
+            self.day.longest_flow_app = flow
+                .apps
+                .iter()
+                .max_by_key(|(_, seconds)| **seconds)
+                .map(|(app, _)| app.clone())
+                .unwrap_or_default();
+            self.day.longest_flow_start = Some(flow.start.fixed_offset());
+            self.day.sources.insert("flow".into(), MEASURED.into());
             self.dirty = true;
         }
     }

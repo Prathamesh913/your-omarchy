@@ -7,10 +7,12 @@ use gpui::{
     Render, Rgba, Task, Window,
 };
 
+use crate::access;
 use crate::export::{self, Format, ShareBundle};
-use crate::slides::{HeatmapDay, Slide};
+use crate::slides::{self, HeatmapDay, Slide};
 use crate::theme::Palette;
 use your_omarchy_core::text::{full_date, hour_label, span_seconds, thousands};
+use your_omarchy_core::{Paths, Period, Wrapped};
 
 const DISPLAY: &str = "iA Writer Quattro S";
 const MONO: &str = "JetBrainsMono Nerd Font";
@@ -28,12 +30,33 @@ struct HoverState {
     spine: Option<usize>,
 }
 
+#[derive(Clone, Copy)]
+enum Replay {
+    Year,
+    Week,
+}
+
+struct SettingsState {
+    access: access::Access,
+    week: Period,
+    message: Option<String>,
+    failed: bool,
+    /// Editing the "add a folder" field.
+    editing: bool,
+    input: String,
+    error: Option<String>,
+}
+
 pub struct Deck {
     slides: Vec<Slide>,
     index: usize,
     palette: Palette,
     focus: FocusHandle,
+    paths: Paths,
+    settings: Option<SettingsState>,
     badge: Option<String>,
+    inspector: bool,
+    no_animate: bool,
     overview: bool,
     studio: Option<ShareBundle>,
     format: Format,
@@ -50,12 +73,15 @@ pub struct Deck {
 }
 
 impl Deck {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         slides: Vec<Slide>,
         palette: Palette,
         start: usize,
         badge: Option<String>,
         studio: Option<ShareBundle>,
+        paths: Paths,
+        no_animate: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let index = start.min(slides.len().saturating_sub(1));
@@ -64,7 +90,11 @@ impl Deck {
             index,
             palette,
             focus: cx.focus_handle(),
+            paths,
+            settings: None,
+            inspector: false,
             badge,
+            no_animate,
             overview: false,
             studio,
             format: Format::Banner,
@@ -81,13 +111,22 @@ impl Deck {
     }
 
     /// Opens the window before the collectors finish, then fills in the deck.
-    pub fn loading(palette: Palette, cx: &mut Context<Self>) -> Self {
+    pub fn loading(
+        palette: Palette,
+        paths: Paths,
+        no_animate: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             slides: Vec::new(),
             index: 0,
             palette,
             focus: cx.focus_handle(),
+            paths,
+            settings: None,
+            inspector: false,
             badge: None,
+            no_animate,
             overview: false,
             studio: None,
             format: Format::Banner,
@@ -99,6 +138,10 @@ impl Deck {
             ticker: None,
             generation: 0,
         }
+    }
+
+    pub fn disable_animation(&mut self) {
+        self.no_animate = true;
     }
 
     pub fn set_slides(
@@ -152,7 +195,7 @@ impl Deck {
         cx.notify();
     }
 
-    fn toggle_autoplay(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_autoplay(&mut self, cx: &mut Context<Self>) {
         self.autoplay = !self.autoplay;
         if self.autoplay {
             if self.index + 1 == self.slides.len() {
@@ -235,6 +278,110 @@ impl Deck {
         }
         self.overview = !self.overview;
         cx.notify();
+    }
+
+    pub fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.overview = false;
+        self.settings = Some(SettingsState {
+            access: access::Access::read(&self.paths),
+            week: slides::latest_week_period(&self.paths),
+            message: None,
+            failed: false,
+            editing: false,
+            input: String::new(),
+            error: None,
+        });
+        self.stop_ticker();
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, cx: &mut Context<Self>) {
+        if self.settings.take().is_some() && self.autoplay {
+            self.restart_ticker(cx);
+        }
+        cx.notify();
+    }
+
+    fn start_root_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some(state) = self.settings.as_mut() {
+            state.editing = true;
+            state.input.clear();
+            state.error = None;
+        }
+        cx.notify();
+    }
+
+    fn add_code_root(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.settings.as_mut() else {
+            return;
+        };
+        match access::save_project_dir(&self.paths, &state.input) {
+            Ok(path) => {
+                state.message = Some(format!("Added {path}. New repositories show up next time."));
+                state.failed = false;
+                state.editing = false;
+                state.input.clear();
+                state.error = None;
+                state.access = access::Access::read(&self.paths);
+            }
+            Err(error) => state.error = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn toggle_permission(&mut self, index: u8, cx: &mut Context<Self>) {
+        let Some(state) = self.settings.as_mut() else {
+            return;
+        };
+        let next = match index {
+            1 => !state.access.tracking,
+            2 => !state.access.titles,
+            _ => !state.access.notice,
+        };
+        let result = match index {
+            1 => access::set_tracking(&self.paths, &mut state.access, next),
+            2 => access::set_titles(&self.paths, &mut state.access, next),
+            _ => access::set_notice(&self.paths, &mut state.access, next),
+        };
+        match result {
+            Ok(message) => {
+                state.message = Some(message);
+                state.failed = false;
+            }
+            Err(error) => {
+                state.message = Some(error);
+                state.failed = true;
+            }
+        }
+        cx.notify();
+    }
+
+    fn start_replay(&mut self, target: Replay, window: &mut Window, cx: &mut Context<Self>) {
+        let (slides, badge) = match target {
+            Replay::Year => {
+                let wrapped = Wrapped::load(&self.paths, None);
+                (slides::build(&wrapped, &self.paths), None)
+            }
+            Replay::Week => {
+                let period = self
+                    .settings
+                    .as_ref()
+                    .map(|state| state.week)
+                    .unwrap_or_else(|| Period::week_of(chrono::Local::now().date_naive()));
+                (
+                    slides::build_period(&self.paths, period, &slides::user_name()),
+                    slides::period_badge(&self.paths, period),
+                )
+            }
+        };
+
+        let palette = self.palette.clone();
+        let paths = self.paths.clone();
+        let deck = window.replace_root(cx, |_window, cx| {
+            Deck::new(slides, palette, 0, badge, None, paths, false, cx)
+        });
+        let focus = deck.read(cx).focus_handle();
+        window.focus(&focus);
     }
 
     fn choose_format(&mut self, format: Format, cx: &mut Context<Self>) {
@@ -499,7 +646,9 @@ impl Render for Deck {
             )
         };
 
-        let mut center = div().flex().flex_col().flex_grow().justify_center().child(
+        let slide_element = if self.no_animate {
+            div().child(content).into_any_element()
+        } else {
             div()
                 .child(content)
                 .with_animation(
@@ -507,8 +656,14 @@ impl Render for Deck {
                     Animation::new(Duration::from_millis(380)).with_easing(gpui::ease_out_quint()),
                     |element, delta| element.ml(px((1.0 - delta) * 90.0)),
                 )
-                .into_any_element(),
-        );
+                .into_any_element()
+        };
+        let mut center = div()
+            .flex()
+            .flex_col()
+            .flex_grow()
+            .justify_center()
+            .child(slide_element);
         if show_studio {
             center = center.child(self.studio_controls(accent, &palette, cx));
         }
@@ -530,12 +685,84 @@ impl Render for Deck {
             .text_color(palette.foreground())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|deck, event: &KeyDownEvent, window, cx| {
+                if deck
+                    .settings
+                    .as_ref()
+                    .map(|state| state.editing)
+                    .unwrap_or(false)
+                {
+                    match event.keystroke.key.as_str() {
+                        "escape" => {
+                            if let Some(state) = deck.settings.as_mut() {
+                                state.editing = false;
+                                state.input.clear();
+                                state.error = None;
+                            }
+                            cx.notify();
+                        }
+                        "enter" => deck.add_code_root(cx),
+                        "backspace" => {
+                            if let Some(state) = deck.settings.as_mut() {
+                                state.input.pop();
+                                state.error = None;
+                            }
+                            cx.notify();
+                        }
+                        "space" => {
+                            if let Some(state) = deck.settings.as_mut() {
+                                state.input.push(' ');
+                            }
+                            cx.notify();
+                        }
+                        _ => {
+                            let blocked = event.keystroke.modifiers.control
+                                || event.keystroke.modifiers.alt
+                                || event.keystroke.modifiers.platform;
+                            if blocked {
+                                return;
+                            }
+                            let typed = event
+                                .keystroke
+                                .key_char
+                                .clone()
+                                .unwrap_or_else(|| event.keystroke.key.clone());
+                            if typed.chars().count() == 1 {
+                                if let Some(state) = deck.settings.as_mut() {
+                                    state.input.push_str(&typed);
+                                    state.error = None;
+                                }
+                                cx.notify();
+                            }
+                        }
+                    }
+                    return;
+                }
+
+                if deck.settings.is_some() {
+                    match event.keystroke.key.as_str() {
+                        "escape" | "s" | "," | "q" => deck.close_settings(cx),
+                        "1" => deck.toggle_permission(1, cx),
+                        "2" => deck.toggle_permission(2, cx),
+                        "3" => deck.toggle_permission(3, cx),
+                        "y" => deck.start_replay(Replay::Year, window, cx),
+                        "w" => deck.start_replay(Replay::Week, window, cx),
+                        "r" => deck.start_root_edit(cx),
+                        _ => {}
+                    }
+                    return;
+                }
+
                 match event.keystroke.key.as_str() {
                     "right" | "down" | "pagedown" | "l" | "j" | "n" => deck.next(cx),
                     "left" | "up" | "pageup" | "h" | "k" => deck.prev(cx),
                     "home" => deck.first(cx),
                     "end" => deck.last(cx),
                     "tab" => deck.toggle_overview(cx),
+                    "s" | "," => deck.open_settings(cx),
+                    "i" => {
+                        deck.inspector = !deck.inspector;
+                        cx.notify();
+                    }
                     "space" => {
                         if deck.autoplay {
                             deck.pause_with_space(cx);
@@ -564,6 +791,9 @@ impl Render for Deck {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|deck, event: &MouseDownEvent, window, cx| {
+                    if deck.settings.is_some() {
+                        return;
+                    }
                     // The left half steps back, the right half moves on.
                     if event.position.x < window.viewport_size().width * 0.5 {
                         deck.prev(cx);
@@ -577,6 +807,14 @@ impl Render for Deck {
 
         if overview {
             root = root.child(self.overview_panel(&palette, cx));
+        }
+
+        if let Some(state) = &self.settings {
+            root = root.child(self.settings_panel(state, &palette, cx));
+        }
+
+        if self.inspector && total > 0 {
+            root = root.child(self.inspector_panel(&self.slides[index], &palette));
         }
 
         root
@@ -752,6 +990,379 @@ fn story_bar(
         .into_any_element()
 }
 
+impl Deck {
+    /// A small provenance card: where the current slide's number came from.
+    fn inspector_panel(&self, slide: &Slide, palette: &Palette) -> AnyElement {
+        let accent = palette.accent();
+        let muted = palette.muted();
+        div()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full()
+            .bg(gpui::rgba(0x000000b3))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(520.))
+                    .p(px(24.))
+                    .rounded(px(14.))
+                    .bg(palette.background())
+                    .border_1()
+                    .border_color(palette.surface())
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(mono("PROVENANCE", 11.0, accent, 0.08))
+                    .child(display(slide.kicker(), 28.0, palette.foreground()))
+                    .child(mono(slide.source(), 13.0, palette.muted(), 0.05))
+                    .child(mono("Press i to close.", 10.0, muted, 0.0)),
+            )
+            .into_any_element()
+    }
+
+    /// The consent sheet, reopened. Permissions you cannot revoke are not
+    /// permissions, so the rows are live switches, not a summary.
+    fn settings_panel(
+        &self,
+        state: &SettingsState,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let accent = palette.accent();
+        let muted = palette.muted();
+
+        let rows = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(self.permission_row(
+                "Focus tracking",
+                "Which window has focus, and for how long. Uses Hyprland's event socket.",
+                state.access.tracking,
+                1,
+                palette,
+                cx,
+            ))
+            .child(self.permission_row(
+                "Window titles",
+                if state.access.tracking {
+                    "Store the title as well as the app. Off by default: titles leak URLs and file names."
+                } else {
+                    "Store the title as well as the app. Needs focus tracking."
+                },
+                state.access.titles && state.access.tracking,
+                2,
+                palette,
+                cx,
+            ))
+            .child(self.permission_row(
+                "Weekly reminder",
+                "A Monday notification when the last week's recap is ready.",
+                state.access.notice,
+                3,
+                palette,
+                cx,
+            ));
+
+        let mut card = div()
+            .w(px(820.))
+            .p(px(28.))
+            .rounded(px(16.))
+            .bg(palette.background())
+            .border_1()
+            .border_color(palette.surface())
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .w_full()
+                    .child(mono("SETTINGS & PERMISSIONS", 12.0, accent, 0.08))
+                    .child(mono("s or esc closes", 11.0, muted, 0.0)),
+            )
+            .child(display("What this may record", 38.0, palette.foreground()))
+            .child(rows)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .pt(px(2.))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(22.))
+                            .child(mono(
+                                &format!("{} stored", plural_days(state.access.days)),
+                                11.0,
+                                muted,
+                                0.0,
+                            ))
+                            .child(mono("raw intervals kept 90 days", 11.0, muted, 0.0))
+                            .child(mono("daily rollups kept forever", 11.0, muted, 0.0)),
+                    )
+                    .child(mono(
+                        &state.access.root.display().to_string(),
+                        11.0,
+                        muted,
+                        0.0,
+                    )),
+            )
+            .child(div().h(px(1.)).w_full().bg(palette.surface()))
+            .child({
+                let mut roots = div().flex().flex_col().gap(px(4.)).w_full();
+                for (path, count) in state.access.roots.iter().take(6) {
+                    roots = roots.child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .w(px(760.))
+                            .child(mono(path, 12.0, palette.foreground(), 0.0))
+                            .child(mono(
+                                &if *count == 1 {
+                                    "1 repo".to_string()
+                                } else {
+                                    format!("{count} repos")
+                                },
+                                11.0,
+                                muted,
+                                0.0,
+                            )),
+                    );
+                }
+
+                let mut block = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .w_full()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .w_full()
+                            .child(mono("CODE ROOTS", 11.0, muted, 0.06))
+                            .child(if state.editing {
+                                mono("enter adds · esc cancels", 11.0, muted, 0.0)
+                            } else {
+                                div()
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|deck, _event, _window, cx| {
+                                            cx.stop_propagation();
+                                            deck.start_root_edit(cx);
+                                        }),
+                                    )
+                                    .child(mono("+ add folder  (r)", 11.0, accent, 0.0))
+                                    .into_any_element()
+                            }),
+                    )
+                    .child(roots);
+
+                if state.access.roots.len() > 6 {
+                    block = block.child(mono(
+                        &format!("+{} more", state.access.roots.len() - 6),
+                        10.0,
+                        muted,
+                        0.0,
+                    ));
+                }
+
+                if state.editing {
+                    block = block.child(
+                        div()
+                            .w(px(760.))
+                            .px(px(12.))
+                            .py(px(8.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(accent)
+                            .bg(palette.surface())
+                            .child(mono(
+                                &if state.input.is_empty() {
+                                    "~/code, /mnt/work/… ▌".to_string()
+                                } else {
+                                    format!("{}▌", state.input)
+                                },
+                                13.0,
+                                if state.input.is_empty() {
+                                    muted
+                                } else {
+                                    palette.foreground()
+                                },
+                                0.0,
+                            )),
+                    );
+                }
+
+                if let Some(error) = &state.error {
+                    block = block.child(body(error, 12.0, palette.hue(5)));
+                }
+
+                block
+            })
+            .child(div().h(px(1.)).w_full().bg(palette.surface()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .w_full()
+                    .child(mono("REPLAY", 11.0, muted, 0.06))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(10.))
+                            .child(self.settings_button(
+                                "Yearly Wrapped",
+                                true,
+                                palette,
+                                cx,
+                                Replay::Year,
+                            ))
+                            .child(self.settings_button(
+                                &format!("Week {}", state.week.short().trim_start_matches('W')),
+                                false,
+                                palette,
+                                cx,
+                                Replay::Week,
+                            )),
+                    ),
+            );
+
+        if let Some(message) = &state.message {
+            card = card.child(body(
+                message,
+                13.0,
+                if state.failed { palette.hue(5) } else { muted },
+            ));
+        }
+
+        card = card.child(
+            div()
+                .flex()
+                .justify_between()
+                .w_full()
+                .child(mono(
+                    "1 focus · 2 titles · 3 reminder · y yearly · w weekly",
+                    11.0,
+                    muted,
+                    0.1,
+                ))
+                .child(mono("nothing leaves this machine", 11.0, muted, 0.0)),
+        );
+
+        div()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full()
+            .bg(gpui::rgba(0x000000d9))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(card)
+            .into_any_element()
+    }
+
+    fn permission_row(
+        &self,
+        title: &str,
+        description: &str,
+        on: bool,
+        index: u8,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let dot = if on { palette.hue(2) } else { palette.muted() };
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .p(px(16.))
+            .rounded(px(10.))
+            .bg(palette.surface())
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |deck, _event, _window, cx| {
+                    cx.stop_propagation();
+                    deck.toggle_permission(index, cx);
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .w(px(600.))
+                    .child(display(title, 20.0, palette.foreground()))
+                    .child(body(description, 13.0, palette.muted())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(dot))
+                    .child(mono(if on { "ON" } else { "OFF" }, 12.0, dot, 0.0)),
+            )
+            .into_any_element()
+    }
+
+    fn settings_button(
+        &self,
+        label: &str,
+        primary: bool,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+        target: Replay,
+    ) -> AnyElement {
+        let background = if primary {
+            palette.accent()
+        } else {
+            palette.surface()
+        };
+        let foreground = if primary {
+            palette.background()
+        } else {
+            palette.foreground()
+        };
+        div()
+            .px(px(16.))
+            .py(px(9.))
+            .rounded(px(9.))
+            .bg(background)
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |deck, _event, window, cx| {
+                    cx.stop_propagation();
+                    deck.start_replay(target, window, cx);
+                }),
+            )
+            .child(mono(label, 12.0, foreground, 0.0))
+            .into_any_element()
+    }
+}
+
+fn plural_days(count: usize) -> String {
+    if count == 1 {
+        "1 day".into()
+    } else {
+        format!("{count} days")
+    }
+}
+
 fn header(
     slide: &Slide,
     index: usize,
@@ -827,11 +1438,11 @@ fn footer(
     let hint = if total == 0 {
         "reading your last year…"
     } else if index + 1 == total {
-        "esc closes · tab for overview · p restarts"
+        "esc closes · s settings · i source"
     } else if autoplay {
-        "space pauses · tab for overview · p toggles"
+        "space pauses · s settings · i source"
     } else {
-        "click or → · tab for overview · p plays"
+        "click or → · s settings · i source"
     };
 
     let mut left = div().flex().items_center().gap(px(18.));
@@ -1022,7 +1633,7 @@ fn render_slide(
                 palette.foreground(),
             ))
             .child(body(
-                &format!("And {apps} desktop apps still fighting for a spot in the launcher."),
+                &format!("And {apps} apps found in the launcher."),
                 24.0,
                 soft,
             ))
@@ -1089,17 +1700,19 @@ fn render_slide(
         Slide::Shipped {
             commits,
             repos,
+            projects,
             top,
             languages,
             last,
         } => {
             let mut list = column(px(12.));
-            for (order, (name, count)) in top.iter().enumerate() {
-                list = list.child(staged(
-                    stat_line(name, &format!("{count} commits"), palette),
-                    index,
-                    order,
-                ));
+            for (order, (name, count, checkouts)) in top.iter().enumerate() {
+                let detail = if *checkouts > 1 {
+                    format!("{count} commits · {checkouts} checkouts")
+                } else {
+                    format!("{count} commits")
+                };
+                list = list.child(staged(stat_line(name, &detail, palette), index, order));
             }
             let langs = languages
                 .iter()
@@ -1112,7 +1725,9 @@ fn render_slide(
                     format!("{} commits", thousands(value))
                 }))
                 .child(body(
-                    &format!("across {repos} repos. Your last one landed {last}."),
+                    &format!(
+                        "across {projects} projects ({repos} checkouts). Your last one landed {last}."
+                    ),
                     24.0,
                     soft,
                 ))
@@ -1129,7 +1744,7 @@ fn render_slide(
             let mut modifier_list = column(px(8.));
             for (order, (name, count)) in modifiers.iter().enumerate() {
                 modifier_list = modifier_list.child(staged(
-                    stat_line_w(name, &format!("{count}"), 340.0, palette),
+                    stat_line_w(name, &format!("{count} of {total}"), 340.0, palette),
                     index,
                     order,
                 ));
@@ -1250,6 +1865,7 @@ fn render_slide(
             items,
             images,
             domains,
+            copies,
         } => {
             let mut list = column(px(8.));
             for (order, (host, count)) in domains.iter().enumerate() {
@@ -1261,9 +1877,24 @@ fn render_slide(
             }
             column(px(18.))
                 .child(body("Things you copied:", 26.0, soft))
-                .child(counted(*items, 132.0, accent, index, thousands))
+                .child(counted(
+                    if *copies > 0 { *copies } else { *items },
+                    132.0,
+                    accent,
+                    index,
+                    thousands,
+                ))
                 .child(body(
-                    &format!("of the last 500 kept. {images} of them were screenshots."),
+                    &if *copies > 0 {
+                        format!(
+                            "copied since tracking began. Omarchy keeps only the latest {} in history, with {images} screenshots among them.",
+                            thousands(*items)
+                        )
+                    } else {
+                        format!(
+                            "kept — Omarchy only keeps the latest 500, so this is a window, not a total. {images} were screenshots."
+                        )
+                    },
                     24.0,
                     soft,
                 ))
@@ -1271,11 +1902,23 @@ fn render_slide(
                 .into_any_element()
         }
 
-        Slide::FirstPlugin { name, author, date } => column(px(16.))
+        Slide::FirstPlugin {
+            name,
+            author,
+            date,
+            has_more,
+        } => column(px(16.))
             .child(body("The oldest plugin still installed:", 26.0, soft))
             .child(display(name, 112.0, accent))
             .child(body(
-                &format!("{author} · {date}. It would not be the last."),
+                &format!(
+                    "{author} · {date}.{}",
+                    if *has_more {
+                        " It would not be the last."
+                    } else {
+                        ""
+                    }
+                ),
                 26.0,
                 soft,
             ))
@@ -1567,7 +2210,6 @@ fn render_slide(
         Slide::Aesthetic {
             theme,
             themes,
-            binds,
             edits,
         } => column(px(20.))
             .child(body("And the look you landed on:", 26.0, soft))
@@ -1576,14 +2218,9 @@ fn render_slide(
                 row(px(820.))
                     .child(staged(stat_line("Themes tried", themes, palette), index, 0))
                     .child(staged(
-                        stat_line("Custom keybinds", binds, palette),
-                        index,
-                        1,
-                    ))
-                    .child(staged(
                         stat_line("Config files edited", edits, palette),
                         index,
-                        2,
+                        1,
                     )),
             )
             .into_any_element(),
@@ -1713,7 +2350,6 @@ fn render_slide(
 
         Slide::Archetype {
             title,
-            badge,
             tagline,
             criteria,
             quote,
@@ -1733,22 +2369,7 @@ fn render_slide(
                 ));
             }
             column(px(18.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(14.))
-                        .child(
-                            div()
-                                .px(px(13.))
-                                .py(px(6.))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(accent)
-                                .child(mono(badge, 12.0, accent, 0.06)),
-                        )
-                        .child(mono("PERSONALITY READOUT", 12.0, soft, 0.08)),
-                )
+                .child(mono("PERSONALITY READOUT", 12.0, soft, 0.08))
                 .child(display(title, 104.0, accent))
                 .child(body(tagline, 28.0, soft))
                 .child(div().pt(px(10.)).child(row(px(920.)).child(bullets)))
@@ -1780,6 +2401,26 @@ fn render_slide(
                     format!("{} {}", thousands(count), suffix)
                 }))
                 .child(body(caption, 26.0, soft))
+                .into_any_element()
+        }
+
+        Slide::Desks {
+            headline,
+            caption,
+            rows,
+        } => {
+            let mut list = column(px(4.));
+            for (order, (workspace, duration, app, icon)) in rows.iter().enumerate() {
+                list = list.child(staged(
+                    desk_line(workspace, duration, app, icon.as_deref(), palette),
+                    index,
+                    order,
+                ));
+            }
+            column(px(22.))
+                .child(display(headline, 76.0, palette.foreground()))
+                .child(body(caption, 24.0, soft))
+                .child(row(px(900.)).child(list))
                 .into_any_element()
         }
 
@@ -1844,6 +2485,77 @@ fn render_slide(
                 0.0,
             ))
             .into_any_element(),
+
+        Slide::WorkVsPlay {
+            play_seconds,
+            work_seconds,
+            top_games,
+        } => {
+            let play = *play_seconds;
+            let work = *work_seconds;
+            let total = play + work;
+            let play_pct = if total > 0 {
+                play as f32 / total as f32 * 100.0
+            } else {
+                0.0
+            };
+            let mut games = column(px(10.));
+            for (order, (game, time)) in top_games.iter().enumerate() {
+                games = games.child(staged(stat_line(game, time, palette), index, order));
+            }
+            column(px(22.))
+                .child(display("Work vs play", 76.0, palette.foreground()))
+                .child(body(
+                    &format!(
+                        "{} of focused time was play. The rest was work.",
+                        span_seconds(*play_seconds)
+                    ),
+                    24.0,
+                    soft,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(64.))
+                        .pt(px(18.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(mono(&span_seconds(work), 44.0, palette.hue(index), 0.02))
+                                .child(mono("work", 14.0, soft, 0.08)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(mono(
+                                    &span_seconds(*play_seconds),
+                                    44.0,
+                                    palette.hue(index + 1),
+                                    0.02,
+                                ))
+                                .child(mono("play", 14.0, soft, 0.08)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(mono(
+                                    &format!("{play_pct:.0}%"),
+                                    44.0,
+                                    palette.hue(index + 2),
+                                    0.02,
+                                ))
+                                .child(mono("play share", 14.0, soft, 0.08)),
+                        ),
+                )
+                .child(row(px(820.)).child(games))
+                .into_any_element()
+        }
 
         Slide::Finale {
             rows,
@@ -1939,6 +2651,30 @@ pub(crate) fn body(text: &str, size: f32, color: Rgba) -> AnyElement {
         .into_any_element()
 }
 
+/// SVG or PNG, whichever the icon theme shipped. GPUI loads SVG through the
+/// asset source, which the app wires to the filesystem.
+pub(crate) fn app_icon(path: &std::path::Path, size: f32) -> AnyElement {
+    let is_svg = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.eq_ignore_ascii_case("svg"))
+        .unwrap_or(false);
+
+    if is_svg {
+        gpui::svg()
+            .path(path.to_string_lossy().to_string())
+            .w(px(size))
+            .h(px(size))
+            .into_any_element()
+    } else {
+        gpui::img(path.to_path_buf())
+            .w(px(size))
+            .h(px(size))
+            .rounded(px(size * 0.22))
+            .into_any_element()
+    }
+}
+
 pub(crate) fn mono(text: &str, size: f32, color: Rgba, line_gap: f32) -> AnyElement {
     div()
         .font_family(MONO)
@@ -1953,6 +2689,53 @@ pub(crate) fn mono(text: &str, size: f32, color: Rgba, line_gap: f32) -> AnyElem
 /// GPUI renders `&str` fine, but `SharedString` keeps the call sites uniform.
 fn mono_join(text: &str) -> gpui::SharedString {
     gpui::SharedString::from(text.to_string())
+}
+
+fn desk_line(
+    workspace: &str,
+    duration: &str,
+    app: &str,
+    icon: Option<&std::path::Path>,
+    palette: &Palette,
+) -> AnyElement {
+    let mut detail = div().flex().items_center().gap(px(9.)).child(mono(
+        duration,
+        18.0,
+        palette.foreground(),
+        0.0,
+    ));
+
+    if !app.is_empty() {
+        detail = detail.child(mono("· mostly", 12.0, palette.muted(), 0.0));
+        if let Some(icon) = icon {
+            detail = detail.child(app_icon(icon, 18.));
+        }
+        detail = detail.child(
+            div()
+                .font_family(DISPLAY)
+                .text_size(px(18.))
+                .text_color(palette.foreground())
+                .child(mono_join(app)),
+        );
+    }
+
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .w(px(900.))
+        .pb(px(10.))
+        .border_b_1()
+        .border_color(palette.surface())
+        .child(
+            div()
+                .font_family(DISPLAY)
+                .text_size(px(22.))
+                .text_color(palette.foreground())
+                .child(mono_join(workspace)),
+        )
+        .child(detail)
+        .into_any_element()
 }
 
 pub(crate) fn stat_line(label: &str, value: &str, palette: &Palette) -> AnyElement {
@@ -2039,11 +2822,7 @@ pub(crate) fn bar(
     icon: Option<&std::path::Path>,
 ) -> AnyElement {
     let leading = match icon {
-        Some(path) => gpui::img(path.to_path_buf())
-            .w(px(32.))
-            .h(px(32.))
-            .rounded(px(7.))
-            .into_any_element(),
+        Some(path) => app_icon(path, 32.),
         None => div()
             .w(px(32.))
             .h(px(32.))

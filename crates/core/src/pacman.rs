@@ -42,7 +42,7 @@ const BASE_PACKAGES: [&str; 30] = [
 
 /// What `/var/log/pacman.log` remembers. It is the only file on the machine with
 /// a timeline going back to the day the disk was written.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Pacman {
     /// First line in the log: the base install.
     pub installed_at: Option<DateTime<FixedOffset>>,

@@ -9,15 +9,25 @@ use chrono::{NaiveDate, Timelike};
 
 use crate::paths::Paths;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Repo {
     pub name: String,
     pub commits: usize,
     pub last_commit: Option<NaiveDate>,
+    /// `origin` when the checkout has one; used to collapse worktrees.
+    pub remote: Option<String>,
+}
+
+/// Several checkouts that belong to one codebase: `app`, `app-api`, `app-repair`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Project {
+    pub name: String,
+    pub commits: usize,
+    pub checkouts: usize,
 }
 
 /// Authored commits bucketed by the local hour they were written.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TimeOfDay {
     pub morning: usize,
     pub afternoon: usize,
@@ -53,12 +63,16 @@ impl TimeOfDay {
     }
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Git {
     pub repos: usize,
     pub commits: usize,
-    /// Most commits first.
-    pub top: Vec<Repo>,
+    /// Most commits first, grouped by project rather than checkout.
+    pub projects: Vec<Project>,
+    /// Earliest authored commit, if any.
+    pub first_commit: Option<NaiveDate>,
+    /// Distinct projects, however many checkouts they span.
+    pub project_count: usize,
     /// Extension -> files, most first.
     pub languages: Vec<(String, usize)>,
     pub last_commit: Option<NaiveDate>,
@@ -95,21 +109,56 @@ const DEFAULT_PROJECT_DIRS: [&str; 8] = [
     "git",
 ];
 
-pub fn collect(paths: &Paths) -> Git {
+pub fn collect(paths: &Paths, year: Option<i32>) -> Git {
     let roots = project_roots(paths);
     let repos = find_repositories(&roots);
     let mut git = Git::default();
+    let mut repos_with_commits: Vec<Repo> = Vec::new();
+    let mut seen_git_dirs: HashSet<PathBuf> = HashSet::new();
     let global = AuthorIdentity::discover();
 
     for repo in repos {
         git.repos += 1;
+
+        // Worktrees of one repository share a git dir and therefore the same
+        // history. Counting each checkout would multiply commits and churn.
+        let identity = repo_identity(&repo);
+        let duplicate = !seen_git_dirs.insert(identity);
+
         let name = repo
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
+
+        if duplicate {
+            // A worktree of a repo already counted: no new history, but it is
+            // still a checkout of the same project.
+            let remote = git_output(&repo, &["config", "--get", "remote.origin.url"])
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty());
+            repos_with_commits.push(Repo {
+                name,
+                commits: 0,
+                last_commit: None,
+                remote,
+            });
+            continue;
+        }
         let authors = global.candidates_for(&repo);
 
         let stamps = authored(&repo, &authors, &["log", "--format=%aI"]).unwrap_or_default();
+        let stamps = if let Some(year) = year {
+            stamps
+                .lines()
+                .filter(|line| {
+                    line.trim().starts_with(&format!("{year}-"))
+                        || parse_hour(line).is_some() && true
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            stamps
+        };
         let commits = stamps.lines().filter(|l| !l.trim().is_empty()).count();
         for stamp in stamps.lines() {
             if let Some(hour) = parse_hour(stamp) {
@@ -117,41 +166,196 @@ pub fn collect(paths: &Paths) -> Git {
             }
         }
 
-        let shortstat =
-            authored(&repo, &authors, &["log", "--shortstat", "--format="]).unwrap_or_default();
+        let shortstat = if let Some(year) = year {
+            // Filter shortstat to only include commits from the specified year.
+            // This is approximate; for exact filtering we'd need per-commit stats.
+            authored(
+                &repo,
+                &authors,
+                &[
+                    "log",
+                    "--shortstat",
+                    "--format=",
+                    &format!("--since={year}-01-01"),
+                    &format!("--until={}-01-01", year + 1),
+                ],
+            )
+            .unwrap_or_default()
+        } else {
+            authored(&repo, &authors, &["log", "--shortstat", "--format="]).unwrap_or_default()
+        };
         let (added, deleted) = parse_shortstat(&shortstat);
         git.added += added;
         git.deleted += deleted;
 
         let last = git_output(&repo, &["log", "-1", "--format=%cs"])
             .and_then(|out| parse_date(out.lines().next().unwrap_or("")));
+        let first = git_output(&repo, &["log", "--reverse", "--format=%cs"])
+            .and_then(|out| parse_date(out.lines().next().unwrap_or("")));
         if let Some(date) = last {
             git.last_commit = Some(git.last_commit.map_or(date, |current| current.max(date)));
+        }
+        if let Some(date) = first {
+            git.first_commit = Some(git.first_commit.map_or(date, |current| current.min(date)));
         }
 
         git.commits += commits;
         if commits > 0 {
-            git.top.push(Repo {
+            let remote = git_output(&repo, &["config", "--get", "remote.origin.url"])
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty());
+            repos_with_commits.push(Repo {
                 name,
                 commits,
                 last_commit: last,
+                remote,
             });
         }
     }
 
-    git.top.sort_by_key(|a| std::cmp::Reverse(a.commits));
-    git.top.truncate(4);
+    git.projects = group_projects(&repos_with_commits);
+    git.project_count = git.projects.len();
+    git.projects.truncate(4);
     git.languages = count_languages(&roots);
     git
+}
+
+/// Worktrees share `--git-common-dir`; the canonical common dir is the identity
+/// of the underlying repository.
+fn repo_identity(repo: &Path) -> PathBuf {
+    if let Some(out) = git_output(repo, &["rev-parse", "--git-common-dir"]) {
+        let raw = out.trim();
+        if !raw.is_empty() {
+            let path = if Path::new(raw).is_absolute() {
+                PathBuf::from(raw)
+            } else {
+                repo.join(raw)
+            };
+            return std::fs::canonicalize(&path).unwrap_or(path);
+        }
+    }
+    std::fs::canonicalize(repo.join(".git")).unwrap_or_else(|_| repo.to_path_buf())
+}
+
+/// Collapse checkouts into projects. Remote URLs are authoritative when present;
+/// otherwise the longest repo name that prefixes the others wins, and finally the
+/// longest shared hyphenated prefix.
+fn group_projects(repos: &[Repo]) -> Vec<Project> {
+    let mut groups: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for repo in repos {
+        let key = repo
+            .remote
+            .as_deref()
+            .and_then(normalize_remote)
+            .unwrap_or_else(|| base_name(&repo.name, repos));
+        let entry = groups.entry(key).or_default();
+        entry.0 += repo.commits;
+        entry.1 += 1;
+    }
+
+    let mut projects: Vec<Project> = groups
+        .into_iter()
+        .map(|(key, (commits, checkouts))| Project {
+            name: key.rsplit('/').next().unwrap_or(&key).to_string(),
+            commits,
+            checkouts,
+        })
+        .collect();
+    projects.sort_by(|a, b| b.commits.cmp(&a.commits).then(a.name.cmp(&b.name)));
+    projects
+}
+
+fn normalize_remote(remote: &str) -> Option<String> {
+    let value = remote.trim().trim_end_matches(".git").trim_end_matches('/');
+    if value.is_empty() {
+        return None;
+    }
+    let tail = if let Some(rest) = value.split_once("://").map(|(_, tail)| tail) {
+        rest
+    } else if let Some((_, rest)) = value.split_once(':') {
+        rest
+    } else {
+        value
+    };
+    let mut parts = tail.rsplit('/');
+    let repo = parts.next()?;
+    let owner = parts.next().unwrap_or("");
+    let owner = owner.to_lowercase();
+    let repo = repo.to_lowercase();
+    if owner.is_empty() {
+        Some(repo)
+    } else {
+        Some(format!("{owner}/{repo}"))
+    }
+}
+
+fn base_name(name: &str, repos: &[Repo]) -> String {
+    let mut base = name.to_string();
+    for other in repos {
+        if other.name == name || other.name.is_empty() {
+            continue;
+        }
+        if name.starts_with(&format!("{}-", other.name)) && other.name.len() < base.len() {
+            base = other.name.clone();
+        }
+    }
+    if base != name {
+        return base;
+    }
+
+    // The base checkout of a family must key to itself, not to a shorter prefix
+    // shared with its own worktrees.
+    if repos
+        .iter()
+        .any(|repo| repo.name.starts_with(&format!("{name}-")))
+    {
+        return name.to_string();
+    }
+
+    let tokens: Vec<&str> = name.split('-').collect();
+    for take in (1..tokens.len()).rev() {
+        let prefix = tokens[..take].join("-");
+        let shared = repos
+            .iter()
+            .filter(|repo| repo.name == prefix || repo.name.starts_with(&format!("{prefix}-")))
+            .count();
+        if shared >= 2 {
+            return prefix;
+        }
+    }
+    name.to_string()
+}
+
+/// Existing project roots with a repository count, for onboarding. Paths under
+/// HOME are shortened to `~/…` so the UI matches what people type.
+pub fn detected_roots(paths: &Paths) -> Vec<(String, usize)> {
+    project_roots(paths)
+        .into_iter()
+        .map(|root| {
+            let count = find_repositories(std::slice::from_ref(&root)).len();
+            (display_path(&root, &paths.home), count)
+        })
+        .collect()
+}
+
+fn display_path(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
 }
 
 /// Authored commits per calendar day, for backfilling days the tracker never saw.
 pub fn commits_per_day(paths: &Paths) -> BTreeMap<NaiveDate, usize> {
     let mut days: BTreeMap<NaiveDate, usize> = BTreeMap::new();
     let roots = project_roots(paths);
+    let mut seen_git_dirs: HashSet<PathBuf> = HashSet::new();
     let global = AuthorIdentity::discover();
 
     for repo in find_repositories(&roots) {
+        if !seen_git_dirs.insert(repo_identity(&repo)) {
+            continue;
+        }
         let authors = global.candidates_for(&repo);
         let Some(out) = authored(&repo, &authors, &["log", "--format=%cs"]) else {
             continue;
@@ -479,6 +683,86 @@ mod tests {
         assert_eq!(parse_shortstat(" 1 file changed, 1 insertion(+)\n"), (1, 0));
         assert_eq!(parse_shortstat(" 1 file changed, 4 deletions(-)\n"), (0, 4));
         assert_eq!(parse_shortstat("nothing here\n"), (0, 0));
+    }
+
+    fn repo(name: &str, commits: usize) -> Repo {
+        Repo {
+            name: name.into(),
+            commits,
+            last_commit: None,
+            remote: None,
+        }
+    }
+
+    #[test]
+    fn groups_worktrees_under_the_base_repo() {
+        let repos = vec![
+            repo("cine-print-gallery", 116),
+            repo("cine-print-gallery-operational-consistency", 106),
+            repo("cine-print-gallery-versioned-repair", 104),
+            repo("cine-print-gallery-scheduled-fix", 102),
+            repo("dumbtv", 40),
+        ];
+        let projects = group_projects(&repos);
+        assert_eq!(projects[0].name, "cine-print-gallery");
+        assert_eq!(projects[0].commits, 428);
+        assert_eq!(projects[0].checkouts, 4);
+        assert_eq!(projects.len(), 2);
+    }
+
+    #[test]
+    fn groups_siblings_without_a_base_checkout() {
+        let repos = vec![
+            repo("nova-api", 10),
+            repo("nova-web", 6),
+            repo("unrelated", 3),
+        ];
+        let projects = group_projects(&repos);
+        assert_eq!(projects[0].name, "nova");
+        assert_eq!(projects[0].checkouts, 2);
+        assert_eq!(projects.len(), 2);
+    }
+
+    #[test]
+    fn remotes_win_over_name_heuristics() {
+        let mut a = repo("client-a", 5);
+        a.remote = Some("git@github.com:demo/omarchy-plugins.git".into());
+        let mut b = repo("zephyr-worktree", 7);
+        b.remote = Some("https://github.com/demo/omarchy-plugins".into());
+        let projects = group_projects(&[a, b]);
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].name, "omarchy-plugins");
+        assert_eq!(projects[0].commits, 12);
+    }
+
+    #[test]
+    fn detected_roots_counts_repos_and_includes_config_dirs() {
+        let home = std::env::temp_dir().join(format!("wrapped-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let paths = Paths::at(&home);
+
+        for repo in ["Projects/one", "Projects/two", "elsewhere/three"] {
+            let path = paths.home.join(repo);
+            std::fs::create_dir_all(path.join(".git")).unwrap();
+        }
+        let config = paths.home.join(".config/your-omarchy/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(
+            &config,
+            format!(
+                "store_titles = false\nweekly_notice = true\nretention_days = 90\nproject_dirs = \"{}\"\n",
+                paths.home.join("elsewhere").display()
+            ),
+        )
+        .unwrap();
+
+        let roots = detected_roots(&paths);
+        let projects = roots.iter().find(|(path, _)| path == "~/Projects").unwrap();
+        assert_eq!(projects.1, 2);
+        assert!(roots
+            .iter()
+            .any(|(path, count)| path.ends_with("elsewhere") && *count == 1));
+        let _ = std::fs::remove_dir_all(&paths.home);
     }
 
     #[test]

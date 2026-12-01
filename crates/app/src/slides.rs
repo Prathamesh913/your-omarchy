@@ -72,7 +72,8 @@ pub enum Slide {
     Shipped {
         commits: u64,
         repos: u64,
-        top: Vec<(String, usize)>,
+        projects: u64,
+        top: Vec<(String, usize, usize)>,
         languages: Vec<(String, usize)>,
         last: String,
     },
@@ -91,11 +92,14 @@ pub enum Slide {
         items: u64,
         images: u64,
         domains: Vec<(String, usize)>,
+        /// Entries observed while tracking; 0 on a fresh machine.
+        copies: u64,
     },
     FirstPlugin {
         name: String,
         author: String,
         date: String,
+        has_more: bool,
     },
     Garden {
         rows: Vec<(String, String)>,
@@ -142,7 +146,6 @@ pub enum Slide {
     Aesthetic {
         theme: String,
         themes: String,
-        binds: String,
         edits: String,
     },
     Spine {
@@ -170,6 +173,12 @@ pub enum Slide {
         caption: String,
         rows: Vec<(String, String)>,
     },
+    /// Workspace dwell time, with the app that owned each desk and its icon.
+    Desks {
+        headline: String,
+        caption: String,
+        rows: Vec<(String, String, String, Option<std::path::PathBuf>)>,
+    },
     /// Shown on a machine that is too new for the other slides to have data.
     GatheringSignals {
         headline: String,
@@ -190,9 +199,14 @@ pub enum Slide {
         year: i32,
         hostname: String,
     },
+    /// Work vs play breakdown.
+    WorkVsPlay {
+        play_seconds: u64,
+        work_seconds: u64,
+        top_games: Vec<(String, String)>,
+    },
     Archetype {
         title: String,
-        badge: String,
         tagline: String,
         criteria: Vec<String>,
         quote: String,
@@ -200,9 +214,45 @@ pub enum Slide {
 }
 
 impl Slide {
+    /// Where this slide's number came from, for the provenance inspector (`i`).
+    pub fn source(&self) -> &'static str {
+        match self {
+            Slide::Cover { .. } => "pacman.log \u{00b7} first line",
+            Slide::DayZero { .. } => "pacman.log \u{00b7} first [PACMAN] line",
+            Slide::FirstLight { .. } => "pacman.log \u{00b7} first user command",
+            Slide::FirstApp { .. } => "pacman.log \u{00b7} first `pacman -U` or small `-S`",
+            Slide::Packages { .. } => "pacman.log \u{00b7} [ALPM] installed/upgraded",
+            Slide::InstallDay { .. } => "pacman.log \u{00b7} installs grouped by day",
+            Slide::FirstPlugin { .. } => "~/.config/omarchy/plugins/*/manifest.json",
+            Slide::Garden { .. } => "plugin manifests \u{00b7} author matches git USER",
+            Slide::Heatmap { .. } => "~/.local/state/screentime.json (omasot)",
+            Slide::ScreenTime { .. } => "~/.local/state/screentime.json (omasot)",
+            Slide::Apps { .. } => "~/.local/state/your-omarchy/events.jsonl",
+            Slide::Desks { .. } => "your-omarchy store \u{00b7} workspace_focus",
+            Slide::Terminal { .. } => "~/.bash_history",
+            Slide::Shipped { .. } => "~/Projects/*/.git \u{00b7} authored commits",
+            Slide::Binds { .. } => "~/.config/hypr/bindings.conf",
+            Slide::Toolkit { .. } => "~/.local/bin, lazy-lock.json, systemctl, fc-list",
+            Slide::Clipboard { .. } => "~/.local/state/omarchy/clipboard-history.json",
+            Slide::Agents { .. } => "~/.local/state/omarchy/agents/usage/*.json",
+            Slide::Aesthetic { .. } => "~/.local/state/omarchy/current/theme + hypr",
+            Slide::Archetype { .. } => "all of the above, combined",
+            Slide::Spine { .. } => "pacman.log + plugin dates + git + today",
+            Slide::Rows { .. } => "derived from the store",
+            Slide::Count { .. } => "derived from the store",
+            Slide::Outro { .. } => "period summary",
+            Slide::Empty { .. } => "no data for this period",
+            Slide::PeriodCover { .. } => "period metadata",
+            Slide::Finale { .. } => "all of the above",
+            Slide::GatheringSignals { .. } => "first-run state",
+            Slide::PluginCard { .. } => "plugin-provided",
+            Slide::WorkVsPlay { .. } => "focus intervals \u{00b7} game classes",
+        }
+    }
+
     pub fn kicker(&self) -> &str {
         match self {
-            Slide::Cover { .. } => "OMARCHY WRAPPED",
+            Slide::Cover { .. } => "YOUR OMARCHY",
             Slide::DayZero { .. } => "DAY ZERO",
             Slide::FirstLight { .. } => "FIRST LIGHT",
             Slide::FirstApp { .. } => "FIRST APP",
@@ -222,12 +272,18 @@ impl Slide {
             Slide::Aesthetic { .. } => "THE LOOK",
             Slide::PeriodCover { .. } => "YOUR OMARCHY",
             Slide::Count { .. } => "THE NUMBERS",
-            Slide::Rows { .. } => "NEW THINGS",
+            Slide::Desks { .. } => "YOUR DESKS",
+            Slide::Rows { headline, .. } => match headline.as_str() {
+                "The soundtrack" => "THE SOUNDTRACK",
+                "The churn" => "THE HOURS",
+                _ => "NEW THINGS",
+            },
             Slide::GatheringSignals { .. } => "GATHERING SIGNALS",
             Slide::Outro { .. } => "THAT'S A WRAP",
             Slide::Empty { .. } => "NOT YET",
             Slide::Spine { .. } => "THE YEAR",
             Slide::PluginCard { kicker, .. } => kicker,
+            Slide::WorkVsPlay { .. } => "WORK VS PLAY",
             Slide::Finale { .. } => "THAT'S A WRAP",
             Slide::Archetype { .. } => "YOUR ARCHETYPE",
         }
@@ -236,7 +292,10 @@ impl Slide {
 
 pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> {
     let mut slides = Vec::new();
-    let year = Local::now().year();
+    let year = wrapped
+        .installed_at
+        .map(|at| at.with_timezone(&Local).year())
+        .unwrap_or_else(|| Local::now().year());
     let days = wrapped.days_since_install();
     let who = display_name(wrapped);
 
@@ -319,6 +378,7 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
                 .installed_at
                 .map(|at| month_day(at.date_naive()))
                 .unwrap_or_default(),
+            has_more: wrapped.plugins.all.len() > 1,
         });
     }
 
@@ -388,7 +448,7 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
                 .busiest_day
                 .map(|(day, minutes)| format!("{} · {}", month_day(day), span_minutes(minutes)))
                 .unwrap_or_default(),
-            title: "The shape of your month".into(),
+            title: "The shape of your last 31 days".into(),
             days_as_rows: false,
         });
     }
@@ -418,29 +478,73 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
         let rows = wrapped
             .apps
             .iter()
-            .filter(|usage| usage.seconds >= 60)
+            .filter(|usage| {
+                usage.seconds >= 60 && !your_omarchy_core::text::is_self_app(&usage.app)
+            })
             .take(5)
             .map(|usage| {
-                let icon = your_omarchy_core::icons::resolve(paths, &usage.app);
-                let label = icon
-                    .as_ref()
-                    .map(|icon| icon.name.clone())
-                    .unwrap_or_else(|| app_label(&usage.app));
-                (
-                    label,
-                    span_seconds(usage.seconds),
-                    icon.map(|icon| icon.path),
-                )
+                let app = your_omarchy_core::icons::lookup(paths, &usage.app);
+                (app.name, span_seconds(usage.seconds), app.icon)
             })
             .collect::<Vec<_>>();
         if !rows.is_empty() {
+            let game_seconds: u64 = wrapped
+                .apps
+                .iter()
+                .filter(|usage| {
+                    let lower = usage.app.to_lowercase();
+                    ["heroic", "gamescope", "steam", "lutris", "wine", "proton"]
+                        .iter()
+                        .any(|needle| lower.contains(needle))
+                })
+                .map(|usage| usage.seconds)
+                .sum();
+            let focus_total = wrapped.tracked_minutes_total() as u64 * 60;
+            let work_seconds = focus_total.saturating_sub(game_seconds);
+            let play_share = if focus_total > 0 {
+                game_seconds as f32 / focus_total as f32 * 100.0
+            } else {
+                0.0
+            };
+
+            let play_note = if play_share >= 5.0 {
+                format!(" {play_share:.0}% of it was play.")
+            } else {
+                String::new()
+            };
             slides.push(Slide::Apps {
                 rows,
                 caption: format!(
-                    "{} of focused time since tracking began.",
-                    span_minutes(wrapped.tracked_minutes_total())
+                    "{} of focused time since tracking began.{}",
+                    span_minutes(wrapped.tracked_minutes_total()),
+                    play_note
                 ),
             });
+
+            if game_seconds >= 30 * 60 {
+                let top_games: Vec<(String, String)> = wrapped
+                    .apps
+                    .iter()
+                    .filter(|usage| {
+                        let lower = usage.app.to_lowercase();
+                        ["heroic", "gamescope", "steam", "lutris", "wine", "proton"]
+                            .iter()
+                            .any(|needle| lower.contains(needle))
+                    })
+                    .take(5)
+                    .map(|usage| {
+                        (
+                            your_omarchy_core::icons::lookup(paths, &usage.app).name,
+                            span_seconds(usage.seconds),
+                        )
+                    })
+                    .collect();
+                slides.push(Slide::WorkVsPlay {
+                    play_seconds: game_seconds,
+                    work_seconds,
+                    top_games,
+                });
+            }
         }
     }
 
@@ -451,7 +555,7 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
                 unit: "minutes".into(),
                 caption: format!(
                     "your longest unbroken flow, mostly in {} on {}.",
-                    app_label(&flow.main_app),
+                    app_label_with(paths, &flow.main_app),
                     full_date(flow.date)
                 ),
             });
@@ -464,23 +568,33 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
             .iter()
             .take(5)
             .map(|(workspace, seconds)| {
-                let role = wrapped
+                let app = wrapped
                     .workspace_roles
                     .iter()
                     .find(|(name, _, _)| name == workspace)
-                    .map(|(_, app, _)| format!(" · mostly {}", app_label(app)))
+                    .map(|(_, app, _)| app.clone())
                     .unwrap_or_default();
+                let looked = if app.is_empty() {
+                    None
+                } else {
+                    Some(your_omarchy_core::icons::lookup(paths, &app))
+                };
                 (
                     workspace_label(workspace),
-                    format!("{}{}", span_seconds(*seconds), role),
+                    span_seconds(*seconds),
+                    looked
+                        .as_ref()
+                        .map(|app| app.name.clone())
+                        .unwrap_or_default(),
+                    looked.and_then(|app| app.icon),
                 )
             })
             .collect();
-        slides.push(Slide::Rows {
+        slides.push(Slide::Desks {
             headline: "Where you worked".into(),
             caption: match wrapped.workspaces.first() {
                 Some((workspace, seconds)) => format!(
-                    "{} led with {}. The app that owned each desk is beside it.",
+                    "{} led with {} of awake time. The app that owned each desk is beside it.",
                     workspace_label(workspace),
                     span_seconds(*seconds)
                 ),
@@ -490,7 +604,52 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
         });
     }
 
-    if wrapped.media_seconds >= 60 {
+    // Browser media (YouTube, Spotify web, etc.) is not "your soundtrack" — it is
+    // whatever happened to be open. Filter it out, and relabel the slide "media"
+    // instead of "music" when the remaining time is thin.
+    let non_browser_seconds: u64 = wrapped
+        .media_players
+        .iter()
+        .filter(|(player, _)| {
+            let lower = player.to_lowercase();
+            ![
+                "firefox",
+                "chrome",
+                "chromium",
+                "zen",
+                "safari",
+                "edge",
+                "browser",
+                "mozilla",
+                "spotify-web",
+                "ardia",
+                "opera",
+                "brave",
+                "vivaldi",
+                "tor",
+                "lynx",
+                "w3m",
+                "elinks",
+                "surf",
+                "epiphany",
+                "midori",
+                "falkon",
+                "konqueror",
+                "dillo",
+                "netsurf",
+                "qutebrowser",
+                "waterfox",
+                "librewolf",
+                "floorp",
+                "baserow",
+            ]
+            .iter()
+            .any(|needle| lower.contains(needle))
+        })
+        .map(|(_, seconds)| *seconds)
+        .sum();
+    let show_media = non_browser_seconds >= 10 * 60;
+    if show_media {
         let mut rows: Vec<(String, String)> = wrapped
             .media_artists
             .iter()
@@ -506,20 +665,49 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
                 .collect();
         }
         if !rows.is_empty() {
+            // Only count non-browser players for the total.
+            let non_browser_player = wrapped
+                .media_players
+                .iter()
+                .filter(|(player, _)| {
+                    let lower = player.to_lowercase();
+                    ![
+                        "firefox",
+                        "chrome",
+                        "chromium",
+                        "zen",
+                        "safari",
+                        "edge",
+                        "browser",
+                        "mozilla",
+                        "spotify-web",
+                    ]
+                    .iter()
+                    .any(|needle| lower.contains(needle))
+                })
+                .max_by_key(|(_, seconds)| *seconds)
+                .map(|(player, _)| player.clone());
+            let player = non_browser_player
+                .as_ref()
+                .map(|player| format!(" · via {player}"))
+                .unwrap_or_default();
+            // Only show "Most played" if it looks like a real track, not a
+            // YouTube video title (>80 chars or contains "http").
             let top = wrapped
                 .media_titles
                 .first()
                 .map(|(title, _)| title.clone())
                 .unwrap_or_default();
-            let caption = if top.is_empty() {
+            let show_track = !top.is_empty() && top.len() <= 80 && !top.contains("http");
+            let caption = if show_track {
                 format!(
-                    "{} of music while you worked.",
-                    span_seconds(wrapped.media_seconds)
+                    "{} of playback counted from MPRIS players{player}. Most played: {top}.",
+                    span_seconds(non_browser_seconds)
                 )
             } else {
                 format!(
-                    "{} of music while you worked. Most played track: {top}.",
-                    span_seconds(wrapped.media_seconds)
+                    "{} of playback counted from MPRIS players{player}.",
+                    span_seconds(non_browser_seconds)
                 )
             };
             slides.push(Slide::Rows {
@@ -534,11 +722,12 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
         slides.push(Slide::Shipped {
             commits: wrapped.git.commits as u64,
             repos: wrapped.git.repos as u64,
+            projects: wrapped.git.project_count as u64,
             top: wrapped
                 .git
-                .top
+                .projects
                 .iter()
-                .map(|repo| (repo.name.clone(), repo.commits))
+                .map(|project| (project.name.clone(), project.commits, project.checkouts))
                 .collect(),
             languages: wrapped.git.languages.clone(),
             last: wrapped.git.last_commit.map(month_day).unwrap_or_default(),
@@ -608,6 +797,7 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
             items: wrapped.shell.clipboard_items as u64,
             images: wrapped.shell.clipboard_images as u64,
             domains: wrapped.shell.clipboard_domains.clone(),
+            copies: wrapped.clipboard_copies,
         });
     }
 
@@ -633,7 +823,7 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
             .collect();
         slides.push(Slide::Agents {
             name: agent.name.clone(),
-            tokens: compact(agent.tokens),
+            tokens: your_omarchy_core::text::compact(agent.tokens),
             days: thousands(agent.active_days as u64),
             model: models
                 .into_iter()
@@ -648,7 +838,6 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
         slides.push(Slide::Aesthetic {
             theme: title_case(&wrapped.system.theme),
             themes: thousands(wrapped.system.wallpapers.len() as u64),
-            binds: thousands(wrapped.system.binds as u64),
             edits: thousands(wrapped.system.config_edits as u64),
         });
     }
@@ -682,6 +871,24 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
                 false,
             ));
         }
+    }
+
+    if let Some((day, count)) = wrapped.pacman.busiest_day {
+        events.push((
+            day,
+            format!("{count} packages"),
+            "biggest install day".into(),
+            false,
+        ));
+    }
+
+    if let Some(commit_date) = wrapped.git.first_commit {
+        events.push((
+            commit_date,
+            "First commit".into(),
+            "you started shipping".into(),
+            false,
+        ));
     }
     for plugin in &wrapped.plugins.authored {
         if let Some(at) = plugin.installed_at {
@@ -731,6 +938,31 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
         });
     }
 
+    // Honest accounting: what this deck cannot see.
+    let mut blind_spots: Vec<String> = Vec::new();
+    if wrapped.tracked_minutes_total() == 0 {
+        blind_spots.push("App focus time started only when the tracker did.".into());
+    } else if wrapped.days_since_install().unwrap_or(0) > 90 {
+        blind_spots
+            .push("App focus is measured from when the tracker started, not from day one.".into());
+    }
+    if wrapped.shell.commands == 0 {
+        blind_spots.push("No shell history found, so terminal habits are a guess.".into());
+    }
+    if wrapped.screen.days_tracked == 0 {
+        blind_spots.push("Screen time has no data yet.".into());
+    }
+    if !blind_spots.is_empty() {
+        slides.push(Slide::Rows {
+            headline: "What we couldn't see".into(),
+            caption: "The limits of a recap built from files.".into(),
+            rows: blind_spots
+                .iter()
+                .map(|s| (s.clone(), String::new()))
+                .collect(),
+        });
+    }
+
     let mut rows: Vec<(String, String)> = Vec::new();
     if let Some(days) = days {
         rows.push(("Days on Omarchy".into(), days.to_string()));
@@ -743,10 +975,32 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
         "Plugins authored".into(),
         wrapped.plugins.authored.len().to_string(),
     ));
+    if wrapped.git.commits > 0 {
+        rows.push((
+            "Commits written".into(),
+            thousands(wrapped.git.commits as u64),
+        ));
+    }
     if screen.total_minutes > 0 {
         rows.push((
             "Screen time tracked".into(),
             span_minutes(screen.total_minutes),
+        ));
+    }
+    if !wrapped.apps.is_empty() {
+        rows.push((
+            "Most used app".into(),
+            wrapped
+                .apps
+                .first()
+                .map(|app| app_label_with(paths, &app.app))
+                .unwrap_or_default(),
+        ));
+    }
+    if wrapped.screen.longest_streak > 0 {
+        rows.push((
+            "Longest streak".into(),
+            format!("{} days", wrapped.screen.longest_streak),
         ));
     }
     slides.push(Slide::Finale {
@@ -813,14 +1067,15 @@ fn title_case(text: &str) -> String {
 }
 
 /// Window classes are lower-case app ids; slides want "Alacritty", "Zen".
+/// Fallback label when no desktop entry is available (heatmap hover cards).
 pub fn app_label(class: &str) -> String {
-    let class = class.trim();
-    match class {
-        "zen" | "zen-browser" => "Zen".into(),
-        "code" | "code-oss" => "VS Code".into(),
-        "com.mitchellh.ghostty" => "Ghostty".into(),
-        _ => title_case(class),
-    }
+    your_omarchy_core::icons::pretty_class(class)
+}
+
+/// Desktop-entry label for a window class. `com.t3tools.T3Code` becomes
+/// `T3 Code (Nightly)` instead of a title-cased reverse-DNS string.
+pub fn app_label_with(paths: &your_omarchy_core::Paths, class: &str) -> String {
+    your_omarchy_core::icons::lookup(paths, class).name
 }
 
 /// Hyprland workspace ids are "1", "2", "special", or a custom name.
@@ -843,20 +1098,9 @@ fn thousands_signed(n: i64) -> String {
     }
 }
 
-/// 9_204_311 -> "9.2M"; big token counts do not need six digits on a slide.
-fn compact(n: u64) -> String {
-    match n {
-        0..=9_999 => thousands(n),
-        10_000..=999_999 => format!("{:.0}k", n as f64 / 1_000.0),
-        1_000_000..=999_999_999 => format!("{:.1}M", n as f64 / 1_000_000.0),
-        _ => format!("{:.2}B", n as f64 / 1_000_000_000.0),
-    }
-}
-
 fn archetype_slide(profile: your_omarchy_core::ArchetypeProfile) -> Slide {
     Slide::Archetype {
         title: profile.title().to_string(),
-        badge: profile.badge().to_string(),
         tagline: profile.tagline().to_string(),
         criteria: profile.criteria,
         quote: profile.signature,
@@ -893,7 +1137,7 @@ fn install_day_caption(count: u64) -> String {
         5..=19 => format!("{count} packages. Restraint, or a very specific shopping list."),
         20..=59 => format!("{count} packages in one day. The moving truck only needed one trip."),
         60..=149 => format!("{count} packages. You did not move in; you annexed the machine."),
-        _ => format!("{count} packages in a single day. The AUR briefly considered you a threat."),
+        _ => "The AUR briefly considered you a threat.".into(),
     }
 }
 
@@ -910,7 +1154,7 @@ fn screen_caption(night_share: f32, latest: Option<u8>) -> String {
     } else if night >= 20.0 {
         format!("{night:.0}% after 10pm. Consistent, if not exactly healthy.")
     } else {
-        "Mostly daylight hours. Suspiciously well-adjusted.".into()
+        "Mostly daylight hours. A model citizen, or a very early riser.".into()
     }
 }
 
@@ -986,133 +1230,6 @@ fn append_plugin_cards(slides: &mut Vec<Slide>, paths: &your_omarchy_core::Paths
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compacts_token_counts() {
-        assert_eq!(compact(42), "42");
-        assert_eq!(compact(9_204), "9,204");
-        assert_eq!(compact(12_345), "12k");
-        assert_eq!(compact(9_204_311), "9.2M");
-    }
-
-    #[test]
-    fn picks_the_week_when_the_store_has_focus_for_it() {
-        let home = std::env::temp_dir().join(format!("your-omarchy-period-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        let paths = your_omarchy_core::Paths::at(&home);
-        let store = Store::at(paths.your_omarchy_state());
-        store.ensure().unwrap();
-
-        let today = Local::now().date_naive();
-        store
-            .update_day(today, |day| day.add_focus("zen", 600))
-            .unwrap();
-
-        assert_eq!(best_period(&paths), Period::week_of(today));
-        assert_eq!(
-            period_badge(&paths, Period::week_of(today)).as_deref(),
-            Some("1 of 1 day measured")
-        );
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn labels_window_classes() {
-        assert_eq!(app_label("zen"), "Zen");
-        assert_eq!(app_label("Alacritty"), "Alacritty");
-        assert_eq!(app_label("com.mitchellh.ghostty"), "Ghostty");
-    }
-
-    #[test]
-    fn labels_workspaces() {
-        assert_eq!(workspace_label("1"), "Workspace 1");
-        assert_eq!(workspace_label("special"), "Special");
-        assert_eq!(workspace_label(""), "Unnamed workspace");
-    }
-
-    #[test]
-    fn terminal_caption_reads_the_top_command() {
-        let clear = terminal_caption(&[("clear".into(), 412)]);
-        assert!(clear.contains("412"));
-        assert!(clear.contains("peace"));
-
-        let git = terminal_caption(&[("git".into(), 97)]);
-        assert!(git.contains("Trust issues"));
-
-        let other = terminal_caption(&[("cargo".into(), 12)]);
-        assert_eq!(other, "The ones you reached for without thinking.");
-    }
-
-    #[test]
-    fn install_day_copy_scales_with_the_haul() {
-        assert!(install_day_caption(3).contains("quiet"));
-        assert!(install_day_caption(31).contains("moving truck"));
-        assert!(install_day_caption(220).contains("AUR"));
-    }
-
-    #[test]
-    fn screen_caption_calls_out_late_nights() {
-        assert!(screen_caption(0.62, Some(3)).contains("Sleep is a package"));
-        assert!(screen_caption(0.45, Some(20)).contains("missing person"));
-        assert!(screen_caption(0.05, Some(19)).contains("well-adjusted"));
-    }
-
-    #[test]
-    fn fresh_machine_gets_a_gathering_signals_slide() {
-        let home =
-            std::env::temp_dir().join(format!("your-omarchy-cold-start-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        let paths = your_omarchy_core::Paths::at(&home);
-
-        let slides = build(&Wrapped::default(), &paths);
-        let slide = slides
-            .iter()
-            .find(|slide| matches!(slide, Slide::GatheringSignals { .. }))
-            .expect("a fresh machine should get a gathering-signals slide");
-        assert_eq!(slide.kicker(), "GATHERING SIGNALS");
-
-        let Slide::GatheringSignals { headline, rows, .. } = slide else {
-            unreachable!()
-        };
-        assert_eq!(headline, "The journey has just begun");
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0].0, "Tracker status");
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn yearly_deck_includes_the_archetype_slide() {
-        let home = std::env::temp_dir().join(format!(
-            "your-omarchy-archetype-slide-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&home);
-        let paths = your_omarchy_core::Paths::at(&home);
-
-        let slides = build(&Wrapped::default(), &paths);
-        let archetype = slides
-            .iter()
-            .find_map(|slide| match slide {
-                Slide::Archetype {
-                    title,
-                    criteria,
-                    quote,
-                    ..
-                } => Some((title, criteria, quote)),
-                _ => None,
-            })
-            .expect("yearly deck should carry an archetype");
-
-        assert!(!archetype.0.is_empty());
-        assert_eq!(archetype.1.len(), 3);
-        assert!(!archetype.2.is_empty());
-        let _ = std::fs::remove_dir_all(&home);
-    }
-}
-
 /// Weekly and monthly decks, read from the daily store. `year` keeps using `build`,
 /// which can still reach all-time sources the store does not carry.
 pub fn build_period(paths: &your_omarchy_core::Paths, period: Period, who: &str) -> Vec<Slide> {
@@ -1132,15 +1249,11 @@ pub fn build_period(paths: &your_omarchy_core::Paths, period: Period, who: &str)
         let rows = summary
             .focus
             .iter()
-            .filter(|(_, seconds)| *seconds >= 60)
+            .filter(|(app, seconds)| *seconds >= 60 && !your_omarchy_core::text::is_self_app(app))
             .take(5)
             .map(|(app, seconds)| {
-                let icon = your_omarchy_core::icons::resolve(paths, app);
-                let label = icon
-                    .as_ref()
-                    .map(|icon| icon.name.clone())
-                    .unwrap_or_else(|| app_label(app));
-                (label, span_seconds(*seconds), icon.map(|icon| icon.path))
+                let app = your_omarchy_core::icons::lookup(paths, app);
+                (app.name, span_seconds(*seconds), app.icon)
             })
             .collect::<Vec<_>>();
         if !rows.is_empty() {
@@ -1171,7 +1284,7 @@ pub fn build_period(paths: &your_omarchy_core::Paths, period: Period, who: &str)
                 unit: "minutes".into(),
                 caption: format!(
                     "your longest unbroken flow this {noun}, mostly in {} on {}.",
-                    app_label(&flow.main_app),
+                    app_label_with(paths, &flow.main_app),
                     month_day(flow.date)
                 ),
             });
@@ -1184,19 +1297,29 @@ pub fn build_period(paths: &your_omarchy_core::Paths, period: Period, who: &str)
             .iter()
             .take(5)
             .map(|(workspace, seconds)| {
-                let role = summary
+                let app = summary
                     .workspace_roles
                     .iter()
                     .find(|(name, _, _)| name == workspace)
-                    .map(|(_, app, _)| format!(" · mostly {}", app_label(app)))
+                    .map(|(_, app, _)| app.clone())
                     .unwrap_or_default();
+                let looked = if app.is_empty() {
+                    None
+                } else {
+                    Some(your_omarchy_core::icons::lookup(paths, &app))
+                };
                 (
                     workspace_label(workspace),
-                    format!("{}{}", span_seconds(*seconds), role),
+                    span_seconds(*seconds),
+                    looked
+                        .as_ref()
+                        .map(|app| app.name.clone())
+                        .unwrap_or_default(),
+                    looked.and_then(|app| app.icon),
                 )
             })
             .collect();
-        slides.push(Slide::Rows {
+        slides.push(Slide::Desks {
             headline: "Your workspaces".into(),
             caption: match summary.top_workspace.as_ref() {
                 Some((workspace, seconds)) => format!(
@@ -1397,6 +1520,21 @@ pub fn best_period(paths: &your_omarchy_core::Paths) -> Period {
     }
 }
 
+/// The most recent complete week that actually has data. Falls back to the
+/// current week on a machine whose tracker just started.
+pub fn latest_week_period(paths: &your_omarchy_core::Paths) -> Period {
+    let store = Store::at(paths.your_omarchy_state());
+    let today = Local::now().date_naive();
+    let current = Period::week_of(today);
+    let previous = current.previous();
+    let summary = summary::load(&store, previous);
+    if summary.days.is_empty() {
+        current
+    } else {
+        previous
+    }
+}
+
 /// "3 of 7 days measured" — the trust label the decks show in their footer.
 pub fn period_badge(paths: &your_omarchy_core::Paths, period: Period) -> Option<String> {
     let store = Store::at(paths.your_omarchy_state());
@@ -1410,4 +1548,150 @@ pub fn period_badge(paths: &your_omarchy_core::Paths, period: Period) -> Option<
         summary.days.len(),
         plural(summary.days.len())
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compacts_token_counts() {
+        assert_eq!(your_omarchy_core::text::compact(42), "42");
+        assert_eq!(your_omarchy_core::text::compact(9_204), "9,204");
+        assert_eq!(your_omarchy_core::text::compact(12_345), "12k");
+        assert_eq!(your_omarchy_core::text::compact(9_204_311), "9.2M");
+    }
+
+    #[test]
+    fn picks_the_week_when_the_store_has_focus_for_it() {
+        let home = std::env::temp_dir().join(format!("your-omarchy-period-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let paths = your_omarchy_core::Paths::at(&home);
+        let store = Store::at(paths.your_omarchy_state());
+        store.ensure().unwrap();
+
+        let today = Local::now().date_naive();
+        store
+            .update_day(today, |day| day.add_focus("zen", 600))
+            .unwrap();
+
+        assert_eq!(best_period(&paths), Period::week_of(today));
+        assert_eq!(
+            period_badge(&paths, Period::week_of(today)).as_deref(),
+            Some("1 of 1 day measured")
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn latest_week_prefers_the_finished_week_with_data() {
+        let home = std::env::temp_dir().join(format!("your-omarchy-latest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let paths = your_omarchy_core::Paths::at(&home);
+        let store = Store::at(paths.your_omarchy_state());
+        store.ensure().unwrap();
+
+        let today = Local::now().date_naive();
+        let previous = Period::week_of(today).previous();
+        store
+            .update_day(previous.start, |day| day.add_focus("zen", 600))
+            .unwrap();
+
+        assert_eq!(latest_week_period(&paths), previous);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn labels_window_classes() {
+        assert_eq!(app_label("zen"), "Zen");
+        assert_eq!(app_label("Alacritty"), "Alacritty");
+        assert_eq!(app_label("com.t3tools.T3Code"), "T3tools T3 Code");
+        assert_eq!(app_label("org.omarchy.terminal"), "Omarchy Terminal");
+    }
+
+    #[test]
+    fn labels_workspaces() {
+        assert_eq!(workspace_label("1"), "Workspace 1");
+        assert_eq!(workspace_label("special"), "Special");
+        assert_eq!(workspace_label(""), "Unnamed workspace");
+    }
+
+    #[test]
+    fn terminal_caption_reads_the_top_command() {
+        let clear = terminal_caption(&[("clear".into(), 412)]);
+        assert!(clear.contains("412"));
+        assert!(clear.contains("peace"));
+
+        let git = terminal_caption(&[("git".into(), 97)]);
+        assert!(git.contains("Trust issues"));
+
+        let other = terminal_caption(&[("cargo".into(), 12)]);
+        assert_eq!(other, "The ones you reached for without thinking.");
+    }
+
+    #[test]
+    fn install_day_copy_scales_with_the_haul() {
+        assert!(install_day_caption(3).contains("quiet"));
+        assert!(install_day_caption(31).contains("moving truck"));
+        assert!(install_day_caption(220).contains("AUR"));
+    }
+
+    #[test]
+    fn screen_caption_calls_out_late_nights() {
+        assert!(screen_caption(0.62, Some(3)).contains("Sleep is a package"));
+        assert!(screen_caption(0.45, Some(20)).contains("missing person"));
+        assert!(screen_caption(0.05, Some(19)).contains("early riser"));
+    }
+
+    #[test]
+    fn fresh_machine_gets_a_gathering_signals_slide() {
+        let home =
+            std::env::temp_dir().join(format!("your-omarchy-cold-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let paths = your_omarchy_core::Paths::at(&home);
+
+        let slides = build(&Wrapped::default(), &paths);
+        let slide = slides
+            .iter()
+            .find(|slide| matches!(slide, Slide::GatheringSignals { .. }))
+            .expect("a fresh machine should get a gathering-signals slide");
+        assert_eq!(slide.kicker(), "GATHERING SIGNALS");
+
+        let Slide::GatheringSignals { headline, rows, .. } = slide else {
+            unreachable!()
+        };
+        assert_eq!(headline, "The journey has just begun");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].0, "Tracker status");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn yearly_deck_includes_the_archetype_slide() {
+        let home = std::env::temp_dir().join(format!(
+            "your-omarchy-archetype-slide-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let paths = your_omarchy_core::Paths::at(&home);
+
+        let slides = build(&Wrapped::default(), &paths);
+        let archetype = slides
+            .iter()
+            .find_map(|slide| match slide {
+                Slide::Archetype {
+                    title,
+                    criteria,
+                    quote,
+                    ..
+                } => Some((title, criteria, quote)),
+                _ => None,
+            })
+            .expect("yearly deck should carry an archetype");
+
+        assert!(!archetype.0.is_empty());
+        assert_eq!(archetype.1.len(), 3);
+        assert!(!archetype.2.is_empty());
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

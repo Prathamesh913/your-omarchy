@@ -23,6 +23,15 @@ pub fn title_case_package(package: &str) -> String {
         .join(" ")
 }
 
+/// The recap should never report itself as your most-used app.
+pub fn is_self_app(class: &str) -> bool {
+    let class = class.trim().to_lowercase();
+    class == "your-omarchy"
+        || class == "omarchy-wrapped"
+        || class.starts_with("your-omarchy-track")
+        || class.starts_with("omarchy-wrapped-track")
+}
+
 pub fn thousands(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
@@ -80,6 +89,16 @@ pub fn hour_label(hour: u8) -> String {
 
 pub fn days_since(then: NaiveDate, now: NaiveDate) -> i64 {
     (now - then).num_days()
+}
+
+/// 9_204_311 -> "9.2M"; big token counts do not need six digits on a slide.
+pub fn compact(n: u64) -> String {
+    match n {
+        0..=9_999 => thousands(n),
+        10_000..=999_999 => format!("{:.0}k", n as f64 / 1_000.0),
+        1_000_000..=999_999_999 => format!("{:.1}M", n as f64 / 1_000_000.0),
+        _ => format!("{:.2}B", n as f64 / 1_000_000_000.0),
+    }
 }
 
 #[cfg(test)]

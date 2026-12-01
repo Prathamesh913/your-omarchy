@@ -24,6 +24,8 @@ pub struct NowPlaying {
     pub artist: String,
     pub title: String,
     pub playing: bool,
+    /// MPRIS `Identity`, e.g. "Spotify" or "mpv".
+    pub player: String,
 }
 
 pub fn watch(tx: Sender<Signal>) {
@@ -139,10 +141,23 @@ fn query_player(connection: &Connection, player: &str) -> zbus::Result<Option<No
     if artist.is_empty() && title.is_empty() {
         return Ok(None);
     }
+
+    let player = Proxy::new(connection, player, PLAYER_OBJECT, "org.mpris.MediaPlayer2")
+        .and_then(|root| root.get_property::<String>("Identity"))
+        .ok()
+        .filter(|identity| !identity.trim().is_empty())
+        .unwrap_or_else(|| {
+            player
+                .trim_start_matches(MPRIS_PREFIX)
+                .trim_start_matches("instance")
+                .to_string()
+        });
+
     Ok(Some(NowPlaying {
         artist,
         title,
         playing,
+        player,
     }))
 }
 

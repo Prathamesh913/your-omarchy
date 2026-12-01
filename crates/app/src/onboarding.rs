@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use your_omarchy_core::store::{load_config, save_config, Config, Store};
-use your_omarchy_core::{backfill, plugins, screentime, summary, Paths, Wrapped};
+use your_omarchy_core::{backfill, git, plugins, screentime, summary, Paths, Wrapped};
 
 use crate::export;
 use crate::slides;
@@ -20,6 +20,7 @@ use crate::view::{self, Deck};
 enum Step {
     Welcome,
     Consent,
+    Projects,
     History,
     Ready,
 }
@@ -32,6 +33,11 @@ pub struct Onboarding {
     tracking: bool,
     titles: bool,
     notice: bool,
+    /// Existing roots and their repository counts.
+    project_roots: Vec<(String, usize)>,
+    /// What is being typed into "add another folder".
+    path_input: String,
+    path_error: Option<String>,
     sources: Vec<(String, String)>,
     report: Option<backfill::Report>,
     error: Option<String>,
@@ -49,6 +55,9 @@ impl Onboarding {
             true
         };
         Self {
+            project_roots: git::detected_roots(&paths),
+            path_input: String::new(),
+            path_error: None,
             sources: detect_sources(&paths, &store),
             paths,
             palette,
@@ -68,6 +77,45 @@ impl Onboarding {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.step == Step::Projects {
+            match event.keystroke.key.as_str() {
+                "escape" => {
+                    let _ = Store::discover().set_onboarded(true);
+                    window.remove_window();
+                }
+                "enter" => self.project_enter(window, cx),
+                "right" | "down" => self.advance(window, cx),
+                "backspace" => {
+                    self.path_input.pop();
+                    self.path_error = None;
+                    cx.notify();
+                }
+                "space" => {
+                    self.path_input.push(' ');
+                    cx.notify();
+                }
+                _ => {
+                    let blocked = event.keystroke.modifiers.control
+                        || event.keystroke.modifiers.alt
+                        || event.keystroke.modifiers.platform;
+                    if blocked {
+                        return;
+                    }
+                    let typed = event
+                        .keystroke
+                        .key_char
+                        .clone()
+                        .unwrap_or_else(|| event.keystroke.key.clone());
+                    if typed.chars().count() == 1 {
+                        self.path_input.push_str(&typed);
+                        self.path_error = None;
+                        cx.notify();
+                    }
+                }
+            }
+            return;
+        }
+
         match event.keystroke.key.as_str() {
             "enter" | "space" | "right" | "down" => self.advance(window, cx),
             "1" if self.step == Step::Consent => {
@@ -104,6 +152,10 @@ impl Onboarding {
             }
             Step::Consent => {
                 self.persist();
+                self.step = Step::Projects;
+                cx.notify();
+            }
+            Step::Projects => {
                 self.step = Step::History;
                 cx.notify();
             }
@@ -113,6 +165,24 @@ impl Onboarding {
             }
             Step::Ready => self.finish(window, cx, Target::Period),
         }
+    }
+
+    /// Enter on an empty field continues; Enter with a path adds it and rescans.
+    fn project_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.path_input.trim().is_empty() {
+            self.advance(window, cx);
+            return;
+        }
+
+        match crate::access::save_project_dir(&self.paths, &self.path_input) {
+            Ok(_) => {
+                self.project_roots = git::detected_roots(&self.paths);
+                self.path_input.clear();
+                self.path_error = None;
+            }
+            Err(error) => self.path_error = Some(error),
+        }
+        cx.notify();
     }
 
     fn persist(&mut self) {
@@ -176,7 +246,7 @@ impl Onboarding {
                 )
             }
             Target::Year => {
-                let wrapped = Wrapped::load(&self.paths);
+                let wrapped = Wrapped::load(&self.paths, None);
                 (
                     slides::build(&wrapped, &self.paths),
                     None,
@@ -186,9 +256,10 @@ impl Onboarding {
         };
 
         let palette = self.palette.clone();
+        let paths = self.paths.clone();
         cx.defer_in(window, move |_this, window, cx| {
             let deck = window.replace_root(cx, |_window, cx| {
-                Deck::new(slides, palette, 0, badge, studio, cx)
+                Deck::new(slides, palette, 0, badge, studio, paths, false, cx)
             });
             let focus = deck.read(cx).focus_handle();
             window.focus(&focus);
@@ -209,8 +280,9 @@ impl Render for Onboarding {
         let step_number = match self.step {
             Step::Welcome => 1,
             Step::Consent => 2,
-            Step::History => 3,
-            Step::Ready => 4,
+            Step::Projects => 3,
+            Step::History => 4,
+            Step::Ready => 5,
         };
 
         div()
@@ -248,7 +320,7 @@ impl Render for Onboarding {
                                     .child(view::mono("YOUR OMARCHY · SETUP", 14.0, accent, 0.09)),
                             )
                             .child(view::mono(
-                                &format!("{step_number} / 4"),
+                                &format!("{step_number} / 5"),
                                 13.0,
                                 palette.muted(),
                                 0.02,
@@ -272,6 +344,7 @@ impl Onboarding {
         let hint = match self.step {
             Step::Welcome => "enter continues · esc skips setup",
             Step::Consent => "1 · focus    2 · titles    3 · weekly reminder    enter continues",
+            Step::Projects => "type a folder · enter adds · enter again continues",
             Step::History => "b rebuilds history · enter continues",
             Step::Ready => "enter opens your recap · y opens the year · esc closes",
         };
@@ -351,6 +424,71 @@ impl Onboarding {
                 if let Some(error) = &self.error {
                     block = block.child(view::body(error, 16.0, palette.hue(5)));
                 }
+                block.into_any_element()
+            }
+
+            Step::Projects => {
+                let mut roots = view::column(px(6.));
+                for (path, count) in &self.project_roots {
+                    let detail = if *count == 1 {
+                        "1 repository".to_string()
+                    } else {
+                        format!("{count} repositories")
+                    };
+                    roots = roots.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .w(px(720.))
+                            .pb(px(8.))
+                            .border_b_1()
+                            .border_color(palette.surface())
+                            .child(view::mono(path, 15.0, palette.foreground(), 0.0))
+                            .child(view::mono(&detail, 12.0, soft, 0.0)),
+                    );
+                }
+
+                let typed = if self.path_input.is_empty() {
+                    view::mono("~/code, /mnt/work/… ▌", 15.0, soft, 0.0)
+                } else {
+                    view::mono(
+                        &format!("{}▌", self.path_input),
+                        15.0,
+                        palette.foreground(),
+                        0.0,
+                    )
+                };
+
+                let mut block = view::column(px(18.))
+                    .child(view::display(
+                        "Where's your code?",
+                        72.0,
+                        palette.foreground(),
+                    ))
+                    .child(view::body(
+                        "These folders are scanned for git repositories. Add anything else — a \
+                         second drive, a client folder, a monorepo root. Nothing is uploaded.",
+                        22.0,
+                        soft,
+                    ))
+                    .child(roots)
+                    .child(
+                        div()
+                            .w(px(720.))
+                            .px(px(16.))
+                            .py(px(12.))
+                            .rounded(px(9.))
+                            .border_1()
+                            .border_color(palette.surface())
+                            .bg(palette.surface())
+                            .child(typed),
+                    );
+
+                if let Some(error) = &self.path_error {
+                    block = block.child(view::body(error, 14.0, palette.hue(5)));
+                }
+
                 block.into_any_element()
             }
 
@@ -470,6 +608,12 @@ impl Onboarding {
                         ),
                         22.0,
                         soft,
+                    ))
+                    .child(view::mono(
+                        "Press s in the deck any time to change these permissions or replay a recap.",
+                        11.0,
+                        soft,
+                        0.05,
                     ))
                     .child(
                         div()

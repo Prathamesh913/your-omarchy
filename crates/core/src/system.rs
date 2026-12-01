@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::paths::Paths;
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct System {
     pub hostname: String,
     pub user: String,

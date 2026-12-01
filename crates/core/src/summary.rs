@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::NaiveDate;
+use chrono::{Duration, NaiveDate};
 
 use crate::period::Period;
 use crate::store::{Day, FlowSession, Store, MEASURED};
@@ -31,6 +31,10 @@ pub struct PeriodSummary {
     pub longest_flow: Option<FlowSession>,
     pub media_seconds: u64,
     pub media_artists: Vec<(String, u64)>,
+    /// Player identity -> playback seconds.
+    pub media_players: Vec<(String, u64)>,
+    /// Clipboard entries observed while tracking, the only unbounded total.
+    pub clipboard_copies: u32,
     pub media_titles: Vec<(String, u64)>,
     pub days: BTreeMap<NaiveDate, Day>,
     pub measured_days: usize,
@@ -107,12 +111,17 @@ pub fn load(store: &Store, period: Period) -> PeriodSummary {
     summary.workspace_roles = workspace_roles(&days);
     summary.media_seconds = days.iter().map(|day| day.media_seconds).sum();
     summary.media_artists = media_artists(&days);
+    summary.media_players = media_players(&days);
+    summary.clipboard_copies = days.iter().map(|day| day.clipboard_copies).sum();
     summary.media_titles = media_titles(&days);
-    summary.flow_sessions = store
-        .flow_sessions()
-        .into_iter()
-        .filter(|session| period.contains(session.date))
-        .collect();
+    summary.flow_sessions = daily_flows(&days);
+    if summary.flow_sessions.is_empty() {
+        summary.flow_sessions = store
+            .flow_sessions()
+            .into_iter()
+            .filter(|session| period.contains(session.date))
+            .collect();
+    }
     summary.longest_flow = summary
         .flow_sessions
         .iter()
@@ -147,6 +156,9 @@ pub fn workspace_roles(days: &[Day]) -> Vec<(String, String, u64)> {
         for (workspace, focused) in &day.workspace_focus {
             let entry = apps.entry(workspace.clone()).or_default();
             for (app, seconds) in focused {
+                if crate::text::is_self_app(app) {
+                    continue;
+                }
                 *entry.entry(app.clone()).or_default() += seconds;
             }
         }
@@ -176,6 +188,56 @@ pub fn media_artists(days: &[Day]) -> Vec<(String, u64)> {
     let mut artists: Vec<(String, u64)> = artists.into_iter().collect();
     artists.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     artists
+}
+
+/// Focus seconds per app, accumulated from the permanent daily rollups.
+pub fn focus_apps(days: &[Day]) -> Vec<(String, u64)> {
+    let mut apps: BTreeMap<String, u64> = BTreeMap::new();
+    for day in days {
+        for (app, seconds) in &day.focus {
+            *apps.entry(app.clone()).or_default() += seconds;
+        }
+    }
+    let mut apps: Vec<(String, u64)> = apps.into_iter().collect();
+    apps.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    apps
+}
+
+/// The longest session recorded on each day, as stored in the rollup.
+pub fn daily_flows(days: &[Day]) -> Vec<FlowSession> {
+    days.iter()
+        .filter_map(|day| {
+            let start = day.longest_flow_start?;
+            if day.longest_flow_seconds == 0 {
+                return None;
+            }
+            Some(FlowSession {
+                date: day.date,
+                start,
+                end: start + Duration::seconds(day.longest_flow_seconds as i64),
+                seconds: day.longest_flow_seconds,
+                main_app: day.longest_flow_app.clone(),
+            })
+        })
+        .collect()
+}
+
+pub fn longest_flow(days: &[Day]) -> Option<FlowSession> {
+    daily_flows(days)
+        .into_iter()
+        .max_by_key(|session| session.seconds)
+}
+
+pub fn media_players(days: &[Day]) -> Vec<(String, u64)> {
+    let mut players: BTreeMap<String, u64> = BTreeMap::new();
+    for day in days {
+        for (player, seconds) in &day.media_players {
+            *players.entry(player.clone()).or_default() += seconds;
+        }
+    }
+    let mut players: Vec<(String, u64)> = players.into_iter().collect();
+    players.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    players
 }
 
 pub fn media_titles(days: &[Day]) -> Vec<(String, u64)> {
@@ -302,6 +364,65 @@ mod tests {
         assert_eq!(summary.flow_sessions.len(), 1);
         assert_eq!(summary.longest_flow.unwrap().seconds, 90 * 60);
         let _ = std::fs::remove_dir_all(store.root());
+    }
+
+    #[test]
+    fn workspace_roles_ignore_the_recap_itself() {
+        let date = NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
+        let mut day = crate::store::Day::new(date);
+        day.workspace_focus.insert(
+            "5".into(),
+            [
+                ("your-omarchy".to_string(), 600u64),
+                ("zen".to_string(), 120),
+            ]
+            .into_iter()
+            .collect(),
+        );
+
+        let roles = workspace_roles(&[day]);
+        assert_eq!(roles[0].0, "5");
+        assert_eq!(roles[0].1, "zen");
+    }
+
+    #[test]
+    fn clipboard_copies_and_players_add_up() {
+        let date = NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
+        let mut first = crate::store::Day::new(date);
+        first.clipboard_copies = 12;
+        first.media_players.insert("Spotify".into(), 90);
+        let mut second = crate::store::Day::new(date);
+        second.clipboard_copies = 5;
+        second.media_players.insert("Spotify".into(), 30);
+        second.media_players.insert("mpv".into(), 10);
+
+        let players = media_players(&[first.clone(), second.clone()]);
+        assert_eq!(players[0], ("Spotify".to_string(), 120));
+        assert_eq!(players[1], ("mpv".to_string(), 10));
+        assert_eq!(first.clipboard_copies + second.clipboard_copies, 17);
+    }
+
+    #[test]
+    fn daily_rollups_carry_apps_and_flows_without_events() {
+        use chrono::{Local, TimeZone};
+
+        let date = NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
+        let mut day = Day::new(date);
+        day.add_focus("zen", 3600);
+        day.add_focus("alacritty", 900);
+        let start = Local
+            .with_ymd_and_hms(2026, 11, 22, 9, 0, 0)
+            .unwrap()
+            .fixed_offset();
+        day.longest_flow_start = Some(start);
+        day.longest_flow_seconds = 75 * 60;
+        day.longest_flow_app = "zen".into();
+
+        assert_eq!(focus_apps(&[day.clone()])[0], ("zen".to_string(), 3600));
+        let flow = longest_flow(&[day]).unwrap();
+        assert_eq!(flow.main_app, "zen");
+        assert_eq!(flow.minutes(), 75);
+        assert_eq!(flow.date, date);
     }
 
     #[test]

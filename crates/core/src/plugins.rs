@@ -14,7 +14,7 @@ const MAX_PROVIDERS: usize = 12;
 /// A provider may not dump more than this much JSON at us.
 const MAX_PROVIDER_OUTPUT: usize = 256 * 1024;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Plugin {
     pub id: String,
     pub name: String,
@@ -25,7 +25,7 @@ pub struct Plugin {
     pub authored: bool,
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Plugins {
     /// Oldest first.
     pub all: Vec<Plugin>,
@@ -134,13 +134,20 @@ fn local_identities(paths: &Paths) -> Vec<String> {
 }
 
 /// A plugin counts as locally authored when it is linked into the plugins
-/// directory (`omarchy dev link`) or when its manifest names this user.
-fn is_authored(folder: &Path, author: &str, id: &str, identities: &[String]) -> bool {
-    if folder
-        .symlink_metadata()
-        .map(|meta| meta.is_symlink())
-        .unwrap_or(false)
-    {
+/// directory from somewhere inside this home (`omarchy dev link`) or when its
+/// manifest names this user.
+///
+/// System plugins are often symlinked too — `/opt/superwhisper/...`,
+/// `/usr/share/voxtype/...` — so a bare "is a symlink" test credits the user
+/// with work they did not do.
+fn is_authored(
+    paths: &Paths,
+    folder: &Path,
+    author: &str,
+    id: &str,
+    identities: &[String],
+) -> bool {
+    if is_home_link(paths, folder) {
         return true;
     }
 
@@ -154,6 +161,21 @@ fn is_authored(folder: &Path, author: &str, id: &str, identities: &[String]) -> 
         }
         (!author.is_empty() && author.contains(&identity)) || id.contains(&identity)
     })
+}
+
+fn is_home_link(paths: &Paths, folder: &Path) -> bool {
+    let is_link = folder
+        .symlink_metadata()
+        .map(|meta| meta.is_symlink())
+        .unwrap_or(false);
+    if !is_link {
+        return false;
+    }
+    let Ok(target) = std::fs::canonicalize(folder) else {
+        return false;
+    };
+    let home = std::fs::canonicalize(&paths.home).unwrap_or_else(|_| paths.home.clone());
+    target.starts_with(&home)
 }
 
 pub fn collect(paths: &Paths) -> Plugins {
@@ -180,7 +202,7 @@ pub fn collect(paths: &Paths) -> Plugins {
             .unwrap_or_default();
         let author = manifest.author.unwrap_or_default();
         let id = manifest.id.unwrap_or_else(|| folder_name.clone());
-        let authored = is_authored(&folder, &author, &id, &identities);
+        let authored = is_authored(paths, &folder, &author, &id, &identities);
 
         all.push(Plugin {
             name: manifest.name.unwrap_or(folder_name),
@@ -319,12 +341,51 @@ mod tests {
     #[test]
     fn matches_authored_plugins_by_local_identity() {
         let identities = vec!["alice".to_string()];
+        let paths = Paths::at("/nonexistent-home");
         let folder = Path::new("/nonexistent/plugin");
 
-        assert!(is_authored(folder, "Alice", "example", &identities));
-        assert!(is_authored(folder, "", "com.alice.example", &identities));
-        assert!(!is_authored(folder, "Bob", "com.bob.example", &identities));
-        assert!(!is_authored(folder, "", "example", &[]));
+        assert!(is_authored(&paths, folder, "Alice", "example", &identities));
+        assert!(is_authored(
+            &paths,
+            folder,
+            "",
+            "com.alice.example",
+            &identities
+        ));
+        assert!(!is_authored(
+            &paths,
+            folder,
+            "Bob",
+            "com.bob.example",
+            &identities
+        ));
+        assert!(!is_authored(&paths, folder, "", "example", &[]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn system_symlinks_are_not_authored() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("wrapped-plugins-sys-{}", std::process::id()));
+        let home = root.join("home");
+        let paths = Paths::at(&home);
+        std::fs::create_dir_all(paths.plugins_dir()).unwrap();
+
+        // A vendor plugin installed under /opt, linked into the plugins dir.
+        let vendor = root.join("opt/superwhisper");
+        std::fs::create_dir_all(&vendor).unwrap();
+        std::fs::write(
+            vendor.join("manifest.json"),
+            r#"{"id":"superwhisper.panel","name":"Superwhisper","author":"Superwhisper"}"#,
+        )
+        .unwrap();
+        symlink(&vendor, paths.plugins_dir().join("superwhisper-panel")).unwrap();
+
+        let plugins = collect(&paths);
+        assert_eq!(plugins.all.len(), 1);
+        assert!(plugins.authored.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]

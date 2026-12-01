@@ -29,6 +29,7 @@ pub struct Signals {
     pub active_agents: usize,
     /// Share of focus time spent in a terminal emulator.
     pub terminal_share: f32,
+    pub game_seconds: u64,
     pub shell_commands: u64,
     pub focus_seconds: u64,
     pub screen_minutes: u64,
@@ -42,6 +43,12 @@ impl Signals {
             .apps
             .iter()
             .filter(|usage| is_terminal(&usage.app))
+            .map(|usage| usage.seconds)
+            .sum();
+        let game_seconds: u64 = wrapped
+            .apps
+            .iter()
+            .filter(|usage| is_game(&usage.app))
             .map(|usage| usage.seconds)
             .sum();
         let top_focus_share = if focus_total == 0 {
@@ -72,6 +79,7 @@ impl Signals {
             } else {
                 terminal_seconds as f32 / focus_total as f32
             },
+            game_seconds,
             shell_commands: wrapped.shell.commands as u64,
             focus_seconds: focus_total,
             screen_minutes: wrapped.screen.total_minutes as u64,
@@ -94,6 +102,19 @@ impl Signals {
             .map(|hour| summary.screen_by_hour[hour as usize] as u64)
             .sum();
 
+        let terminal_seconds: u64 = summary
+            .focus
+            .iter()
+            .filter(|(app, _)| is_terminal(app))
+            .map(|(_, seconds)| *seconds)
+            .sum();
+        let game_seconds: u64 = summary
+            .focus
+            .iter()
+            .filter(|(app, _)| is_game(app))
+            .map(|(_, seconds)| *seconds)
+            .sum();
+
         Self {
             binds: None,
             themes: None,
@@ -111,7 +132,12 @@ impl Signals {
             top_app: summary.focus.first().map(|(app, _)| app.clone()),
             agent_tokens: summary.agents.iter().map(|(_, tokens)| *tokens).sum(),
             active_agents: summary.agents.len(),
-            terminal_share: 0.0,
+            terminal_share: if summary.focus_total == 0 {
+                0.0
+            } else {
+                terminal_seconds as f32 / summary.focus_total as f32
+            },
+            game_seconds,
             shell_commands: 0,
             focus_seconds: summary.focus_total,
             screen_minutes: summary.screen_minutes as u64,
@@ -137,6 +163,25 @@ fn is_terminal(app: &str) -> bool {
     .any(|needle| app.contains(needle))
 }
 
+fn is_game(app: &str) -> bool {
+    let app = app.to_lowercase();
+    [
+        "heroic",
+        "gamescope",
+        "steam",
+        "lutris",
+        "wine",
+        "proton",
+        "bottles",
+        "retroarch",
+        "ryujinx",
+        "ppsspp",
+        "dolphin-emu",
+    ]
+    .iter()
+    .any(|needle| app.contains(needle))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Archetype {
     RiceDemon,
@@ -145,16 +190,22 @@ pub enum Archetype {
     DeepFocusMonolith,
     AiSynthesist,
     MinimalistHermit,
+    TheGamer,
+    TheBuilder,
+    TheAutomator,
 }
 
 impl Archetype {
-    pub const ALL: [Archetype; 6] = [
+    pub const ALL: [Archetype; 9] = [
         Archetype::MinimalistHermit,
         Archetype::RiceDemon,
         Archetype::NocturnalArchitect,
         Archetype::BleedingEdgeCultist,
         Archetype::AiSynthesist,
         Archetype::DeepFocusMonolith,
+        Archetype::TheGamer,
+        Archetype::TheBuilder,
+        Archetype::TheAutomator,
     ];
 
     pub fn title(self) -> &'static str {
@@ -165,6 +216,9 @@ impl Archetype {
             Archetype::DeepFocusMonolith => "The Deep-Focus Monolith",
             Archetype::AiSynthesist => "The AI Synthesist",
             Archetype::MinimalistHermit => "The Minimalist Hermit",
+            Archetype::TheGamer => "The Gamer",
+            Archetype::TheBuilder => "The Builder",
+            Archetype::TheAutomator => "The Automator",
         }
     }
 
@@ -176,6 +230,9 @@ impl Archetype {
             Archetype::DeepFocusMonolith => "DEEP-FOCUS MONOLITH",
             Archetype::AiSynthesist => "AI SYNTHESIST",
             Archetype::MinimalistHermit => "MINIMALIST HERMIT",
+            Archetype::TheGamer => "THE GAMER",
+            Archetype::TheBuilder => "THE BUILDER",
+            Archetype::TheAutomator => "THE AUTOMATOR",
         }
     }
 
@@ -187,6 +244,9 @@ impl Archetype {
             Archetype::DeepFocusMonolith => "One window, one task, one deep rabbit hole.",
             Archetype::AiSynthesist => "Your co-pilots do the typing now.",
             Archetype::MinimalistHermit => "Everything you need, and almost nothing else.",
+            Archetype::TheGamer => "The game is the system; the system is the game.",
+            Archetype::TheBuilder => "You do not configure a machine; you construct one.",
+            Archetype::TheAutomator => "If it happened twice, it is now a script.",
         }
     }
 
@@ -206,6 +266,11 @@ impl Archetype {
                 "Why type it yourself when you can supervise a machine typing it?"
             }
             Archetype::MinimalistHermit => "Everything installed on purpose. Nothing else.",
+            Archetype::TheGamer => "You play hard and your machine plays harder.",
+            Archetype::TheBuilder => "Your machine is a workshop, not an appliance.",
+            Archetype::TheAutomator => {
+                "You have automated so much that you forgot how to do it manually."
+            }
         }
     }
 
@@ -219,6 +284,9 @@ impl Archetype {
             Archetype::DeepFocusMonolith => "accent",
             Archetype::AiSynthesist => "green",
             Archetype::MinimalistHermit => "yellow",
+            Archetype::TheGamer => "green",
+            Archetype::TheBuilder => "orange",
+            Archetype::TheAutomator => "cyan",
         }
     }
 
@@ -230,6 +298,9 @@ impl Archetype {
             Archetype::BleedingEdgeCultist => 3,
             Archetype::AiSynthesist => 4,
             Archetype::DeepFocusMonolith => 5,
+            Archetype::TheGamer => 6,
+            Archetype::TheBuilder => 7,
+            Archetype::TheAutomator => 8,
         }
     }
 
@@ -302,6 +373,31 @@ impl Archetype {
                     0.0
                 }
             }
+            Archetype::TheGamer => {
+                let focus = signals.focus_seconds.max(1) as f32;
+                let game_share = signals.game_seconds as f32 / focus;
+                if game_share > 0.2 {
+                    120.0 + game_share * 60.0
+                } else {
+                    game_share * 40.0
+                }
+            }
+            Archetype::TheBuilder => {
+                let commits = signals.commits as f32;
+                if commits >= 100.0 {
+                    120.0 + commits / 10.0
+                } else {
+                    commits
+                }
+            }
+            Archetype::TheAutomator => {
+                let shell = signals.shell_commands as f32;
+                if shell >= 1000.0 {
+                    120.0 + shell / 100.0
+                } else {
+                    shell / 100.0
+                }
+            }
         }
     }
 
@@ -371,8 +467,8 @@ impl Archetype {
             ],
             Archetype::AiSynthesist => vec![
                 format!(
-                    "{} tokens sent to your agents.",
-                    thousands(signals.agent_tokens)
+                    "{} tokens processed, incl. cache reads.",
+                    crate::text::compact(signals.agent_tokens)
                 ),
                 match signals.active_agents {
                     0 | 1 => "One agent, used properly, is a whole second brain.".into(),
@@ -403,6 +499,37 @@ impl Archetype {
                         thousands(commands)
                     ),
                 },
+            ],
+            Archetype::TheGamer => vec![
+                format!(
+                    "{} of focus time went to games.",
+                    crate::text::span_seconds(signals.game_seconds)
+                ),
+                match &signals.top_app {
+                    Some(app) => format!(
+                        "{} held your attention. The rest of the desktop was just a launcher.",
+                        crate::text::title_case_package(app)
+                    ),
+                    None => "Your games held your attention. The rest of the desktop was just a launcher."
+                        .into(),
+                },
+                "The work-life balance is a work-in-progress.".into(),
+            ],
+            Archetype::TheBuilder => vec![
+                format!(
+                    "{} commits across your projects.",
+                    thousands(signals.commits)
+                ),
+                "You do not configure a machine; you construct one.".into(),
+                "Every repository is a brick in something bigger.".into(),
+            ],
+            Archetype::TheAutomator => vec![
+                format!(
+                    "{} shell commands. The terminal is your control panel.",
+                    thousands(signals.shell_commands)
+                ),
+                "If it happened twice, it is now a script.".into(),
+                "You have automated so much that you forgot how to do it manually.".into(),
             ],
         }
     }
@@ -612,5 +739,52 @@ mod tests {
         let signals = Signals::from_summary(&summary);
         assert_eq!(signals.screen_minutes, 0);
         assert_eq!(signals.night_share, 0.0);
+    }
+
+    #[test]
+    fn time_in_games_makes_a_gamer() {
+        let profile = evaluate(&Signals {
+            focus_seconds: 10_000,
+            game_seconds: 5_200,
+            ..Default::default()
+        });
+        assert_eq!(profile.archetype, Archetype::TheGamer);
+        assert!(profile.criteria[0].contains("1h 26m"));
+    }
+
+    #[test]
+    fn consistent_commits_make_a_builder() {
+        let profile = evaluate(&Signals {
+            commits: 620,
+            ..Default::default()
+        });
+        assert_eq!(profile.archetype, Archetype::TheBuilder);
+        assert!(profile.criteria[0].contains("620"));
+    }
+
+    #[test]
+    fn a_shell_heavy_machine_makes_an_automator() {
+        let profile = evaluate(&Signals {
+            shell_commands: 4_800,
+            ..Default::default()
+        });
+        assert_eq!(profile.archetype, Archetype::TheAutomator);
+        assert!(profile.criteria[0].contains("4,800"));
+    }
+
+    #[test]
+    fn a_period_summary_can_see_games_and_terminals() {
+        let summary = PeriodSummary {
+            focus: vec![
+                ("steam".to_string(), 6_000),
+                ("Alacritty".to_string(), 4_000),
+            ],
+            focus_total: 10_000,
+            ..Default::default()
+        };
+        let signals = Signals::from_summary(&summary);
+        assert_eq!(signals.game_seconds, 6_000);
+        assert!((signals.terminal_share - 0.4).abs() < 0.001);
+        assert_eq!(evaluate(&signals).archetype, Archetype::TheGamer);
     }
 }

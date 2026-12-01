@@ -299,13 +299,17 @@ pub fn usage() -> &'static str {
 Your Omarchy
 
   your-omarchy                     open the deck
+  your-omarchy --version           print the version
   your-omarchy --windowed          open it in a window
+  your-omarchy --no-animate        disable slide transitions
+  your-omarchy --settings          open straight to settings & permissions
   your-omarchy --slide 7           jump to a slide
   your-omarchy recap week          this week's deck
   your-omarchy recap month         this month's deck
   your-omarchy recap year          the yearly Wrapped deck
   your-omarchy recap week --period 2026-11-16
   your-omarchy recap month --period 2026-10
+  your-omarchy recap year --period 2025
   your-omarchy tui                 interactive deck for SSH or a headless terminal
   your-omarchy tui week            the same terminal deck, for a period
   your-omarchy recap week --cli    render a period deck in the terminal

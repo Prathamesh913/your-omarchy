@@ -9,3 +9,6 @@ description = "Read-only collectors that turn an Omarchy install into Wrapped st
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
+# Icons in the wild are often scalable-only; rasterise with the same engine GPUI
+# already links instead of relying on runtime asset plumbing.
+resvg = "0.45"

@@ -39,6 +39,21 @@ pub struct Day {
     /// Seconds of music playback reported by MPRIS.
     #[serde(default)]
     pub media_seconds: u64,
+    /// MPRIS player identity -> playback seconds.
+    #[serde(default)]
+    pub media_players: BTreeMap<String, u64>,
+    /// Clipboard entries that appeared while the tracker was running. The
+    /// history file caps at 500, so this is the only real total we can keep.
+    #[serde(default)]
+    pub clipboard_copies: u32,
+    /// Longest unbroken focus session on this day. Kept in the daily rollup so
+    /// the yearly deck does not lose it when raw events are pruned.
+    #[serde(default)]
+    pub longest_flow_seconds: u64,
+    #[serde(default)]
+    pub longest_flow_app: String,
+    #[serde(default)]
+    pub longest_flow_start: Option<chrono::DateTime<chrono::FixedOffset>>,
     /// Artist -> playback seconds.
     #[serde(default)]
     pub media_artists: BTreeMap<String, u64>,
@@ -195,7 +210,7 @@ impl Event {
 /// A contiguous stretch of focus. Focus intervals join a session when the gap
 /// between them is under [`FLOW_GAP_MINUTES`]; the session lasts from the first
 /// interval's start to the last interval's end.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FlowSession {
     /// Date the session started, in the offset the tracker recorded.
     pub date: NaiveDate,
@@ -219,6 +234,8 @@ pub struct Config {
     /// A desktop notification when the previous week's recap is ready.
     pub weekly_notice: bool,
     pub retention_days: u32,
+    /// Animate slide transitions. Off for reduced motion.
+    pub animate: bool,
     /// Extra directories to scan for git repositories, on top of the defaults.
     pub project_dirs: Vec<String>,
 }
@@ -229,6 +246,7 @@ impl Default for Config {
             store_titles: false,
             weekly_notice: true,
             retention_days: 90,
+            animate: true,
             project_dirs: Vec::new(),
         }
     }
@@ -545,6 +563,7 @@ pub fn load_config(path: &Path) -> Config {
                     config.retention_days = days.max(1);
                 }
             }
+            "animate" => config.animate = value == "true",
             "project_dirs" => config.project_dirs = parse_project_dirs(value),
             _ => {}
         }
@@ -645,6 +664,7 @@ mod tests {
             store_titles: true,
             weekly_notice: false,
             retention_days: 14,
+            animate: false,
             project_dirs: vec!["~/dev".into(), "~/src".into()],
         };
         save_config(&path, &config).unwrap();

@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use crate::paths::Paths;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Agent {
     pub name: String,
     pub active_days: u32,
@@ -15,7 +15,7 @@ pub struct Agent {
     pub top_model: Option<(String, u64)>,
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Agents {
     /// Busiest first.
     pub all: Vec<Agent>,

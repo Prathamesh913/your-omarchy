@@ -159,6 +159,13 @@ Measured focus always wins over backfill: `Day::fill_from` only fills empty fiel
 - The yearly deck still uses the all-time collectors (`Wrapped`); week and month are store-only,
   which is why those two load in milliseconds and do not scan `~/Projects`.
 
+## Load-time cache (Phase 5)
+
+`Wrapped::load` stores a JSON copy of itself in `~/.cache/your-omarchy/wrapped.json` alongside a
+hash of every input file's mtime and size. A second launch that finds no changed inputs returns
+in milliseconds instead of re-scanning 27 git repositories. The cache is invalidated automatically
+when any file changes; deleting `~/.cache/your-omarchy` forces a rebuild.
+
 ## Onboarding and trust (Phase 3)
 
 - `~/.local/state/your-omarchy/meta.json` now carries `onboarded`. Missing or false launches
@@ -193,3 +200,98 @@ Removing `max_w` from `body()` and letting the parent constrain width fixed it; 
   Onboarding enables/disables the timer from the third consent toggle (`weekly_notice`).
 - `packaging/aur/PKGBUILD` builds `your-omarchy-git`; `.SRCINFO` is generated, not hand-written.
 - Focus under a minute now renders as `<1m` (or `—` at zero) instead of a dishonest `0m`.
+
+## Data corrections (post-launch feedback)
+
+### App names
+
+Window classes are not names. `com.t3tools.T3Code`, `org.omarchy.terminal` and
+`com-abdownloadmanager-desktop-AppKt` are reverse-DNS or toolkit-mangled strings. `icons::lookup`
+now matches a class against `StartupWMClass`, the `.desktop` stem, the `Exec` basename and the
+`Name=` field, in that order, and only then falls back to splitting the class into words. Icons
+and names come from the same lookup, so an app without a PNG still gets its proper name.
+
+### Plugin authorship
+
+`is_authored` treated **any** symlink as the user's work, which credited pre-installed vendor
+plugins (`/opt/superwhisper`, `/usr/share/voxtype`) to them. A symlink now only counts when its
+canonical target lives inside `$HOME` (a real `omarchy dev link`); otherwise the manifest author or
+id must match the local identities.
+
+### Commits and churn
+
+Worktrees share one `--git-common-dir` and therefore one history. The collector was walking each
+checkout separately, so five worktrees multiplied commits and churn by five. Repository identity is
+now the canonical common git dir: history is counted once, while every checkout still counts toward
+the project's `checkouts` number. On this machine: 723 → 309 authored commits, 675,739 → 297,878
+insertions.
+
+Projects are grouped by `origin` URL first; otherwise the longest repo name that prefixes the
+others (`cine-print-gallery` plus four worktrees); otherwise the longest shared hyphenated prefix.
+
+### Clipboard
+
+Omarchy's `clipboard-history.json` **caps at 500 entries**. The slide showing "500" was the cap, not
+a total. The tracker now polls that file (10s, only on mtime change), hashes each entry and adds the
+count of newly seen entries to `Day.clipboard_copies`. The card shows that measured total once it
+exists, and otherwise says plainly that 500 is a window, not a total.
+
+### Music
+
+The soundtrack slide came from real MPRIS data, but 60 seconds of playback was enough to earn a
+whole card, and nothing said where the track came from. The threshold is now 10 minutes, the
+caption names the player (`via Spotify`), and `Day.media_players` keeps player identity so the
+claim is auditable. `NowPlaying` reads `org.mpris.MediaPlayer2.Identity`.
+
+### Slabs that belonged to no desk
+
+Workspace roles and app rankings now drop Your Omarchy itself, so "mostly Your-omarchy" cannot win
+a workspace it was merely opened on.
+
+## Icons (round two)
+
+`icon_path` only looked at four PNG sizes in three themes, so anything that shipped
+`scalable/*.svg` fell back to a letter. It now:
+
+- walks every theme directory under `~/.local/share/icons`, `~/.icons`, `/usr/share/icons`,
+  Flatpak and Snap exports, preferring `scalable/apps/<name>.svg` and otherwise the largest
+  `NxN/apps/<name>.png`;
+- checks absolute `Icon=` paths, `/usr/share/pixmaps` and `~/.icons` for both PNG and SVG;
+- renders SVG through GPUI's asset source, which the app backs with the filesystem.
+
+Flea (`hicolor/scalable/com.thisisgm.flea.svg`) and RPCS3 (`/usr/share/pixmaps/rpcs3.svg`) both
+resolve now. Workspace rows are a typed `Desks` slide carrying the dominant app's name *and* icon,
+instead of a pre-formatted string.
+
+## Project folders in setup
+
+`git::detected_roots` lists every root that exists (built-in defaults plus `project_dirs`) with its
+repository count. Setup's third step shows that list, and a typed path is validated with `is_dir()`,
+appended to `project_dirs`, saved, and the list is rescanned immediately. Backfill runs after this
+step, so a folder added in setup is included in the history rebuilt seconds later.
+
+## Retention vs the yearly recap
+
+`events.jsonl` keeps raw focus/workspace intervals for `retention_days` (default 90), because it is
+the expensive file. `daily/*.json` is never pruned and carries everything the decks need: focus per
+app, workspace dwell and roles, screen minutes, media, clipboard copies, and now the day's longest
+flow.
+
+Yearly aggregation therefore reads daily rollups:
+
+- **Most used apps** — `summary::focus_apps(days)`, previously `tracked::collect(events)`.
+- **Workspaces and roles** — already daily.
+- **Longest flow** — the tracker keeps the current session (30-minute gap tolerance, matching
+  `FLOW_GAP_MINUTES`) and stores `longest_flow_seconds/app/start` on the day. If no daily flow exists
+  yet (older days), the deck falls back to `store.longest_flow()` from the remaining events.
+
+Before this change the yearly "most used apps" and "longest flow" were silently limited to the last
+90 days. Older measured days predate the flow fields, so the first yearly run after upgrading uses
+the event fallback until new days accumulate.
+
+## Code roots in settings
+
+`Access::read` includes `git::detected_roots`, so the settings sheet lists every scanned folder with
+its repository count. `r` opens an inline field; Enter calls `access::save_project_dir`, which
+expands `~`, validates `is_dir()`, deduplicates against configured roots, writes `project_dirs`, and
+the list refreshes on the spot. Onboarding uses the same helper.
