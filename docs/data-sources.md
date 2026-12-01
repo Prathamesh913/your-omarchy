@@ -41,6 +41,11 @@ Written by the `omasot` (Screen Time) plugin. Shape:
 Date → hour → minutes of screen-on time. Retention is ~30 days (currently 2026-10-23 → 2026-11-22,
 3,961 minutes ≈ 66 h). No per-app breakdown.
 
+The yearly deck merges the live file with the `screen` buckets in `daily/*.json` so older dates
+survive after `omasot` rotates them out. Where neither source has a day, the heatmap draws a ghost
+cell and the slide reports `39 of 125 days measured` instead of inventing a value. That is why the
+year grid can cover the whole install while the coloured cells start later.
+
 ## AI agent usage — `~/.local/state/omarchy/agents/usage/*.json`
 
 One JSON per agent (claude, opencode, codex, deepseek, copilot, cursor, grok, …) with

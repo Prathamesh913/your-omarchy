@@ -14,7 +14,9 @@ pub struct Shell {
     pub first_document_at: Option<DateTime<FixedOffset>>,
     pub clipboard_items: usize,
     pub clipboard_images: usize,
-    /// Hosts found in copied text, most copied first.
+    /// Text entries considered when listing recent hosts.
+    pub clipboard_recent_text: usize,
+    /// Hosts found in recent copied text, most copied first.
     pub clipboard_domains: Vec<(String, usize)>,
 }
 
@@ -252,12 +254,22 @@ struct ClipboardItem {
     text: String,
 }
 
+/// Omarchy's history is newest-first. Old URLs should not outrank what the
+/// user copied this week simply because they have had more time to accumulate.
+const RECENT_CLIPBOARD_TEXT: usize = 100;
+
 impl Shell {
     fn with_clipboard(mut self, raw: &str) -> Self {
         let items = serde_json::from_str::<Vec<ClipboardItem>>(raw).unwrap_or_default();
         self.clipboard_items = items.len();
         self.clipboard_images = items.iter().filter(|i| i.kind == "image").count();
-        self.clipboard_domains = top_hosts(&items);
+        let recent: Vec<&ClipboardItem> = items
+            .iter()
+            .filter(|item| item.kind == "text")
+            .take(RECENT_CLIPBOARD_TEXT)
+            .collect();
+        self.clipboard_recent_text = recent.len();
+        self.clipboard_domains = top_hosts_text(recent.iter().map(|item| item.text.as_str()));
         self
     }
 
@@ -271,7 +283,9 @@ impl Shell {
             .collect();
         self.clipboard_items = lines.len();
         self.clipboard_images = lines.iter().filter(|line| is_cliphist_image(line)).count();
-        self.clipboard_domains = top_hosts_text(lines.iter().copied());
+        let recent = lines.len().min(RECENT_CLIPBOARD_TEXT);
+        self.clipboard_recent_text = recent;
+        self.clipboard_domains = top_hosts_text(lines.iter().take(recent).copied());
         self
     }
 }
@@ -285,21 +299,26 @@ fn is_cliphist_image(line: &str) -> bool {
     binary_image || line.contains("image/png")
 }
 
-fn top_hosts(items: &[ClipboardItem]) -> Vec<(String, usize)> {
-    top_hosts_text(items.iter().map(|item| item.text.as_str()))
-}
-
 fn top_hosts_text<'a>(texts: impl Iterator<Item = &'a str>) -> Vec<(String, usize)> {
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for text in texts {
+    // The clipboard history is newest-first. Show the hosts from the most
+    // recent entries rather than letting a URL that was copied once a week
+    // ago dominate forever.
+    let mut seen: HashMap<String, (usize, usize)> = HashMap::new();
+    for (index, text) in texts.enumerate() {
         for host in hosts_in(text) {
-            *counts.entry(host).or_default() += 1;
+            let entry = seen.entry(host).or_insert((index, 0));
+            entry.1 += 1;
         }
     }
-    let mut top: Vec<(String, usize)> = counts.into_iter().collect();
-    top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut top: Vec<(String, usize, usize)> = seen
+        .into_iter()
+        .map(|(host, (first, count))| (host, count, first))
+        .collect();
+    top.sort_by(|a, b| a.2.cmp(&b.2).then(b.1.cmp(&a.1)).then(a.0.cmp(&b.0)));
     top.truncate(6);
-    top
+    top.into_iter()
+        .map(|(host, count, _)| (host, count))
+        .collect()
 }
 
 fn hosts_in(text: &str) -> Vec<String> {
@@ -455,6 +474,21 @@ mod tests {
         );
         assert_eq!(shell.clipboard_domains[0], ("x.com".to_string(), 2));
         assert_eq!(shell.clipboard_domains[1].0, "cineprint.click");
+    }
+    #[test]
+    fn old_clipboard_entries_fall_outside_the_recent_window() {
+        let mut items = Vec::new();
+        for _ in 0..RECENT_CLIPBOARD_TEXT {
+            items.push(r#"{"type":"text","text":"https://recent.example/a"}"#.to_string());
+        }
+        items.push(r#"{"type":"text","text":"https://old.example/a"}"#.to_string());
+        let shell = Shell::default().with_clipboard(&format!("[{}]", items.join(",")));
+        assert_eq!(shell.clipboard_recent_text, RECENT_CLIPBOARD_TEXT);
+        assert_eq!(shell.clipboard_domains[0].0, "recent.example");
+        assert!(!shell
+            .clipboard_domains
+            .iter()
+            .any(|(host, _)| host == "old.example"));
     }
 
     #[test]

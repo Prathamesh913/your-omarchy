@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use chrono::{Datelike, Duration as ChronoDuration};
 use gpui::prelude::*;
 use gpui::{
     div, linear_color_stop, linear_gradient, px, transparent_black, Animation, AnimationExt as _,
@@ -11,7 +12,7 @@ use crate::access;
 use crate::export::{self, Format, ShareBundle};
 use crate::slides::{self, HeatmapDay, Slide};
 use crate::theme::Palette;
-use your_omarchy_core::text::{full_date, hour_label, span_seconds, thousands};
+use your_omarchy_core::text::{full_date, hour_label, span_minutes, span_seconds, thousands};
 use your_omarchy_core::{Paths, Period, Wrapped};
 
 const DISPLAY: &str = "iA Writer Quattro S";
@@ -1845,26 +1846,32 @@ fn render_slide(
                         ))
                         .child(figure(
                             *units,
-                            "user services",
+                            "services you added",
                             palette.hue(index + 2),
                             palette,
                             index + 2,
                         ))
                         .child(figure(
                             *fonts,
-                            "fonts installed",
+                            "fonts you added",
                             palette.hue(index + 3),
                             palette,
                             index + 3,
                         )),
                 ),
             )
+            .child(body(
+                "Counts are things you added after Omarchy, not the base image.",
+                18.0,
+                palette.tint_alpha("foreground", 0.55),
+            ))
             .into_any_element(),
 
         Slide::Clipboard {
             items,
             images,
             domains,
+            recent,
             copies,
         } => {
             let mut list = column(px(8.));
@@ -1887,12 +1894,15 @@ fn render_slide(
                 .child(body(
                     &if *copies > 0 {
                         format!(
-                            "copied since tracking began. Omarchy keeps only the latest {} in history, with {images} screenshots among them.",
+                            "copied since tracking began. Recent hosts come from the last {} text entries; Omarchy keeps {} items, {images} screenshots among them.",
+                            thousands(*recent as u64),
                             thousands(*items)
                         )
                     } else {
                         format!(
-                            "kept — Omarchy only keeps the latest 500, so this is a window, not a total. {images} were screenshots."
+                            "kept — recent hosts from the last {} text entries. Omarchy only keeps the latest {}, so this is a window, not a total. {images} were screenshots.",
+                            thousands(*recent as u64),
+                            thousands(*items)
                         )
                     },
                     24.0,
@@ -1958,20 +1968,28 @@ fn render_slide(
             busiest,
             title,
             days_as_rows,
+            yearly,
         } => {
             let cell = if *days_as_rows { 26.0 } else { 16.0 };
             let gap = 2.0;
 
-            let cell_at = |minutes: u32, column: usize, hour: usize, cx: &mut Context<Deck>| {
+            let cell_at = |minutes: u32,
+                           column: usize,
+                           hour: usize,
+                           size: f32,
+                           measured: bool,
+                           cx: &mut Context<Deck>| {
                 let intensity = (minutes as f32 / *max as f32).powf(0.55);
                 let hovered = hover.heatmap == Some((column, hour));
-                div()
+                let mut cell = div()
                     .id(("heatmap-cell", column * 24 + hour))
-                    .w(px(cell))
-                    .h(px(cell))
+                    .w(px(size))
+                    .h(px(size))
                     .rounded(px(3.))
                     .cursor_pointer()
-                    .bg(if hovered {
+                    .bg(if !measured {
+                        palette.background()
+                    } else if hovered {
                         palette.hue(index)
                     } else if minutes == 0 {
                         palette.surface()
@@ -1980,10 +1998,57 @@ fn render_slide(
                     })
                     .on_hover(cx.listener(move |deck, hovered: &bool, _window, cx| {
                         deck.set_heatmap_hover((column, hour), *hovered, cx);
-                    }))
+                    }));
+                if !measured {
+                    cell = cell
+                        .border_1()
+                        .border_color(palette.tint_alpha("foreground", 0.09));
+                }
+                cell
             };
 
-            let grid = if *days_as_rows {
+            let (grid, grid_width, grid_gap) = if *yearly {
+                let first = columns.iter().filter_map(|day| day.date).min();
+                let last = columns.iter().filter_map(|day| day.date).max();
+                let (start, weeks) = match (first, last) {
+                    (Some(first), Some(last)) => {
+                        let start = first
+                            - ChronoDuration::days(first.weekday().num_days_from_monday() as i64);
+                        let end = last
+                            + ChronoDuration::days(
+                                6 - last.weekday().num_days_from_monday() as i64,
+                            );
+                        (start, ((end - start).num_days() / 7 + 1) as usize)
+                    }
+                    _ => (chrono::Local::now().date_naive(), 1),
+                };
+                let year_gap = 4.0;
+                let year_cell = ((900.0 / weeks as f32) - year_gap).clamp(10.0, 28.0);
+                let mut grid = div().flex().flex_row().gap(px(year_gap));
+                for week in 0..weeks {
+                    let mut column = div().flex().flex_col().gap(px(year_gap));
+                    for weekday in 0..7 {
+                        let date = start + ChronoDuration::days((week * 7 + weekday) as i64);
+                        if let Some(column_index) =
+                            columns.iter().position(|day| day.date == Some(date))
+                        {
+                            let total: u32 = columns[column_index].buckets.iter().sum();
+                            column = column.child(cell_at(
+                                total,
+                                column_index,
+                                24,
+                                year_cell,
+                                columns[column_index].measured,
+                                cx,
+                            ));
+                        } else {
+                            column = column.child(div().w(px(year_cell)).h(px(year_cell)));
+                        }
+                    }
+                    grid = grid.child(column);
+                }
+                (grid, weeks as f32 * (year_cell + year_gap), year_gap)
+            } else if *days_as_rows {
                 let mut rows = div().flex().flex_col().gap(px(gap));
                 let mut header = div().flex().flex_row().gap(px(gap)).child(div().w(px(52.)));
                 for hour in 0..24u8 {
@@ -2002,12 +2067,14 @@ fn render_slide(
                             day.buckets.get(hour).copied().unwrap_or(0),
                             column,
                             hour,
+                            cell,
+                            true,
                             cx,
                         ));
                     }
                     rows = rows.child(line);
                 }
-                rows
+                (rows, 52.0 + gap + 24.0 * (cell + gap), gap)
             } else {
                 let mut rows = div().flex().flex_col().gap(px(gap));
                 for hour in 0..24usize {
@@ -2017,25 +2084,30 @@ fn render_slide(
                             day.buckets.get(hour).copied().unwrap_or(0),
                             column,
                             hour,
+                            cell,
+                            true,
                             cx,
                         ));
                     }
                     rows = rows.child(line);
                 }
-                rows
-            };
-
-            let grid_width = if *days_as_rows {
-                52.0 + gap + 24.0 * (cell + gap)
-            } else {
-                42.0 + 12.0 + columns.len() as f32 * (cell + gap)
+                (rows, 42.0 + 12.0 + columns.len() as f32 * (cell + gap), gap)
             };
 
             let mut side = div().flex().flex_col().gap(px(12.)).w(px(360.));
             side = side
                 .child(display(title, 52.0, palette.foreground()))
                 .child(mono(total, 88.0, accent, 0.0))
-                .child(body("awake, hour by hour.", 22.0, soft))
+                .child(body(
+                    &if *yearly {
+                        let measured = columns.iter().filter(|day| day.measured).count();
+                        format!("{measured} of {} days measured.", columns.len())
+                    } else {
+                        "awake, hour by hour.".to_string()
+                    },
+                    22.0,
+                    soft,
+                ))
                 .child(div().pt(px(10.)).child(mono(
                     &format!("busiest {busiest}"),
                     13.0,
@@ -2045,11 +2117,18 @@ fn render_slide(
 
             if let Some((column, hour)) = hover.heatmap {
                 if let Some(day) = columns.get(column) {
-                    side = side.child(div().pt(px(8.)).child(heatmap_popover(day, hour, palette)));
+                    let hour = if *yearly { 24 } else { hour };
+                    side = side.child(
+                        div()
+                            .pt(px(8.))
+                            .child(heatmap_popover(day, hour, *yearly, palette)),
+                    );
                 }
             }
 
-            let grid_block = if *days_as_rows {
+            let grid_block = if *yearly {
+                div().flex().flex_col().gap(px(grid_gap)).child(grid)
+            } else if *days_as_rows {
                 div().flex().flex_col().gap(px(gap)).child(grid)
             } else {
                 let mut labels = div().flex().flex_col().gap(px(gap));
@@ -2085,7 +2164,9 @@ fn render_slide(
                             .pt(px(10.))
                             .child(mono(span, 12.0, soft, 0.0))
                             .child(mono(
-                                if *days_as_rows {
+                                if *yearly {
+                                    "one cell per day · hover a cell"
+                                } else if *days_as_rows {
                                     "one row per day · hover a cell"
                                 } else {
                                     "one column per day · hover a cell"
@@ -2255,8 +2336,8 @@ fn render_slide(
                     .left(px(0.))
                     .top(px(middle))
                     .w_full()
-                    .h(px(1.))
-                    .bg(palette.surface()),
+                    .h(px(2.))
+                    .bg(palette.muted()),
             );
 
             for (order, event) in events.iter().enumerate() {
@@ -2394,14 +2475,27 @@ fn render_slide(
             value,
             unit,
             caption,
+            icon,
         } => {
             let suffix = unit.clone();
-            column(px(18.))
-                .child(counted(*value, 132.0, accent, index, move |count| {
+            let mut content =
+                column(px(18.)).child(counted(*value, 132.0, accent, index, move |count| {
                     format!("{} {}", thousands(count), suffix)
-                }))
-                .child(body(caption, 26.0, soft))
-                .into_any_element()
+                }));
+            if let Some(icon) = icon {
+                content = content.child(
+                    div()
+                        .w(px(96.))
+                        .h(px(96.))
+                        .rounded(px(20.))
+                        .bg(palette.surface())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(app_icon(icon, 68.)),
+                );
+            }
+            content.child(body(caption, 26.0, soft)).into_any_element()
         }
 
         Slide::Desks {
@@ -2559,12 +2653,27 @@ fn render_slide(
 
         Slide::Finale {
             rows,
+            icons,
             year,
             hostname,
         } => {
             let mut grid = column(px(10.));
             for (order, (label, value)) in rows.iter().enumerate() {
                 grid = grid.child(staged(stat_line(label, value, palette), index, order));
+            }
+            let mut strip = div().flex().items_center().gap(px(10.));
+            for icon in icons.iter().flatten() {
+                strip = strip.child(
+                    div()
+                        .w(px(54.))
+                        .h(px(54.))
+                        .rounded(px(12.))
+                        .bg(palette.surface())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(app_icon(icon, 38.)),
+                );
             }
             column(px(26.))
                 .child(display("That's a wrap.", 118.0, palette.foreground()))
@@ -2573,6 +2682,13 @@ fn render_slide(
                     26.0,
                     soft,
                 ))
+                .child(mono(
+                    "the apps that carried the year",
+                    12.0,
+                    palette.tint_alpha("foreground", 0.55),
+                    0.08,
+                ))
+                .child(strip)
                 .child(row(px(760.)).child(grid))
                 .into_any_element()
         }
@@ -2581,13 +2697,27 @@ fn render_slide(
 
 /// The card a heatmap cell reveals on hover: the day, the hour, and what was
 /// open while it was ticking.
-fn heatmap_popover(day: &HeatmapDay, hour: usize, palette: &Palette) -> AnyElement {
+fn heatmap_popover(day: &HeatmapDay, hour: usize, yearly: bool, palette: &Palette) -> AnyElement {
     let date = day.date.map(full_date).unwrap_or_else(|| day.label.clone());
-    let minutes = day.buckets.get(hour).copied().unwrap_or(0);
-    let active = if minutes == 0 {
-        "idle".to_string()
+    let (label, active) = if yearly {
+        (
+            "All day".to_string(),
+            if day.measured {
+                format!("{} tracked", span_minutes(day.buckets.iter().sum::<u32>()))
+            } else {
+                "no screen data".to_string()
+            },
+        )
     } else {
-        format!("{minutes} min active")
+        let minutes = day.buckets.get(hour).copied().unwrap_or(0);
+        (
+            hour_label(hour as u8),
+            if minutes == 0 {
+                "idle".to_string()
+            } else {
+                format!("{minutes} min active")
+            },
+        )
     };
     let apps = if day.top_apps.is_empty() {
         "no per-app data".to_string()
@@ -2610,7 +2740,7 @@ fn heatmap_popover(day: &HeatmapDay, hour: usize, palette: &Palette) -> AnyEleme
         .border_color(palette.accent_alpha(0.4))
         .child(mono(&date, 11.0, palette.muted(), 0.0))
         .child(mono(
-            &format!("{} — {active}", hour_label(hour as u8)),
+            &format!("{label} — {active}"),
             16.0,
             palette.foreground(),
             0.0,

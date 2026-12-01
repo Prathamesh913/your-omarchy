@@ -102,6 +102,9 @@ impl Wrapped {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
         let mut hasher = DefaultHasher::new();
+        // A new build can change what a field means even when no input file
+        // changed. Include the version so old caches never lie to a fresh app.
+        env!("CARGO_PKG_VERSION").hash(&mut hasher);
 
         // Key files
         for path in [
@@ -128,6 +131,7 @@ impl Wrapped {
             paths.agent_usage_dir(),
             paths.hypr_dir(),
             paths.omarchy_config(),
+            paths.your_omarchy_state().join("daily"),
         ] {
             if let Ok(meta) = std::fs::metadata(&dir) {
                 if let Ok(t) = meta.modified() {
@@ -194,17 +198,9 @@ impl Wrapped {
                     .unwrap_or(false)
             });
         }
-        self.screen = screentime::collect(paths);
-        if let Some(year) = self.year {
-            self.screen
-                .days
-                .retain(|day, _| chrono::Datelike::year(day) == year);
-            self.screen.total_minutes = self.screen.days.values().flat_map(|h| h.values()).sum();
-            self.screen.days_tracked = self.screen.days.len();
-        }
         self.agents = agents::collect(paths);
         self.shell = shell::collect(paths);
-        self.system = system::collect(paths);
+        self.system = system::collect(paths, self.installed_at);
         self.git = git::collect(paths, self.year);
 
         let store = Store::at(paths.your_omarchy_state());
@@ -212,6 +208,28 @@ impl Wrapped {
         if let Some(year) = self.year {
             days.retain(|day| day.date.year() == year);
         }
+
+        // `omasot` keeps roughly 30 days. The daily rollups keep the whole
+        // install, so use them for dates the live file no longer has. Overlap
+        // stays with the live file, which is the more precise copy.
+        let mut screen_days = screentime::collect(paths).days;
+        for day in &days {
+            if !day.screen.iter().any(|minutes| *minutes > 0) {
+                continue;
+            }
+            let entry = screen_days.entry(day.date).or_default();
+            if entry.is_empty() {
+                for (hour, minutes) in day.screen.iter().enumerate().take(24) {
+                    if *minutes > 0 {
+                        entry.insert(hour as u8, *minutes);
+                    }
+                }
+            }
+        }
+        if let Some(year) = self.year {
+            screen_days.retain(|day, _| day.year() == year);
+        }
+        self.screen = screentime::from_days(screen_days);
 
         // Daily rollups are kept forever; raw events are pruned after 90 days.
         // Use the durable copy whenever it exists so the yearly deck really does

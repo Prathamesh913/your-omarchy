@@ -148,8 +148,10 @@ held and `p` toggles autoplay. Numbers count up; rows arrive one after another. 
 decks carry a footer badge — `1 of 7 days measured` — and the yearly deck says
 `live sources · since <date>`, so a backfilled guess never looks measured.
 
-Hover a heatmap cell to see its date, hour, minutes active and that day's busiest apps. Hover a dot
-on the year's timeline to expand its full date and detail.
+Hover a heatmap cell to see its date, hour, minutes active and that day's busiest apps. The yearly
+heatmap spans the whole install and leaves ghost cells where screen tracking did not exist yet;
+the slide says how many days have real data. Hover a dot on the year's timeline to expand its
+full date and detail.
 
 ### SSH, headless and plain terminals
 
@@ -342,10 +344,10 @@ animate = true
 ## Development
 
 ```sh
-cargo test        # 123 tests: parsers, store, periods, summaries, archetypes, cards, TUI, track
+cargo test        # 128 tests: parsers, store, periods, summaries, archetypes, cards, TUI, track
 cargo fmt --all
 cargo clippy --workspace -- -D warnings
-scripts/package-release.sh 0.1.2   # builds the release tarball
+scripts/package-release.sh 0.1.3   # builds the release tarball
 ```
 
 Screenshots use a synthetic home so no real data leaks:
@@ -361,11 +363,11 @@ A manual QA script for every surface is in [docs/testing.md](docs/testing.md).
 
 1. Bump `version` in the root `Cargo.toml` under `[workspace.package]`.
 2. Push `main` first; CI runs the test suite on it.
-3. `git tag v0.1.2 && git push origin v0.1.2` — CI builds the tarball and attaches it to the
+3. `git tag v0.1.3 && git push origin v0.1.3` — CI builds the tarball and attaches it to the
    release with notes generated from commits.
 4. Upload `docs/social-preview.png` in the repository settings for link previews.
 
-Local dry run: `./scripts/package-release.sh 0.1.2`.
+Local dry run: `./scripts/package-release.sh 0.1.3`.
 
 ## Uninstall
 

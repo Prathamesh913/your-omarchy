@@ -373,6 +373,7 @@ fn frame(slide: &Slide) -> Frame {
             items,
             images,
             domains,
+            recent: _,
             copies,
         } => Frame {
             kicker,
@@ -548,6 +549,7 @@ fn frame(slide: &Slide) -> Frame {
             value,
             unit,
             caption,
+            icon: _,
         } => Frame {
             kicker,
             big: vec![format!("{} {}", thousands(*value), unit)],
@@ -635,6 +637,7 @@ fn frame(slide: &Slide) -> Frame {
 
         Slide::Finale {
             rows,
+            icons: _,
             year,
             hostname,
         } => Frame {
@@ -892,6 +895,7 @@ mod tests {
             value: 42,
             unit: "commits".into(),
             caption: "authored this week.".into(),
+            icon: None,
         };
         let frame = frame(&slide);
         assert_eq!(frame.big, vec!["42 commits"]);
@@ -905,6 +909,7 @@ mod tests {
             value: 42,
             unit: "commits".into(),
             caption: "authored this week.".into(),
+            icon: None,
         };
         let rendered = render_frame(&frame(&slide), 0, 1, 0.5, &palette, false, 60);
         assert!(!rendered.contains('\x1b'));

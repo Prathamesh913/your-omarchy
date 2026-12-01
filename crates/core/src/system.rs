@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Duration, FixedOffset};
+
 use crate::paths::Paths;
 
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
@@ -26,7 +28,7 @@ pub struct System {
     pub fonts: usize,
 }
 
-pub fn collect(paths: &Paths) -> System {
+pub fn collect(paths: &Paths, installed_at: Option<DateTime<FixedOffset>>) -> System {
     let hypr = paths.hypr_dir();
     let (bind_modifiers, bind_actions) = bind_breakdown(&hypr);
 
@@ -48,8 +50,8 @@ pub fn collect(paths: &Paths) -> System {
         boots: boot_count(),
         user_scripts: count_scripts(&paths.home.join(".local/bin")),
         nvim_plugins: count_nvim_plugins(&paths.home.join(".config/nvim/lazy-lock.json")),
-        user_units: count_user_units(),
-        fonts: count_fonts(),
+        user_units: count_user_units(&paths.home.join(".config/systemd/user")),
+        fonts: count_user_fonts(paths, installed_at),
     }
 }
 
@@ -290,39 +292,136 @@ fn count_nvim_plugins(lock: &Path) -> usize {
     let Ok(raw) = std::fs::read_to_string(lock) else {
         return 0;
     };
-    serde_json::from_str::<std::collections::BTreeMap<String, serde_json::Value>>(&raw)
-        .map(|map| map.len())
-        .unwrap_or(0)
+    // Omarchy ships a LazyVim lock file. Count only what the user added on top
+    // of that baseline; the full lock is mostly the base image.
+    let baseline = std::fs::read_to_string("/usr/share/omarchy-nvim/config/lazy-lock.json")
+        .unwrap_or_default();
+    added_plugins(&raw, &baseline)
 }
 
-fn count_user_units() -> usize {
-    std::process::Command::new("systemctl")
-        .args([
-            "--user",
-            "list-unit-files",
-            "--state=enabled",
-            "--no-legend",
-        ])
-        .output()
-        .map(|out| {
-            String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .count()
-        })
-        .unwrap_or(0)
+fn added_plugins(user: &str, baseline: &str) -> usize {
+    let user: std::collections::BTreeMap<String, serde_json::Value> =
+        serde_json::from_str(user).unwrap_or_default();
+    if baseline.is_empty() {
+        return user.len();
+    }
+    let baseline: std::collections::BTreeMap<String, serde_json::Value> =
+        serde_json::from_str(baseline).unwrap_or_default();
+    user.keys()
+        .filter(|key| !baseline.contains_key(*key))
+        .count()
 }
 
-fn count_fonts() -> usize {
-    std::process::Command::new("fc-list")
-        .output()
-        .map(|out| {
-            String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .count()
+/// Units the user put in their own systemd directory. Package-provided units
+/// in `/usr/lib/systemd/user` are part of the image, not a personal choice.
+fn count_user_units(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            let path = entry.path();
+            let is_unit = path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .map(|extension| {
+                    matches!(
+                        extension.to_lowercase().as_str(),
+                        "service" | "timer" | "socket" | "path"
+                    )
+                })
+                .unwrap_or(false);
+            is_unit
+                && !name.starts_with("your-omarchy-")
+                && !name.contains(".bak")
+                && (path.is_file() || path.is_symlink())
         })
-        .unwrap_or(0)
+        .count()
+}
+
+/// Fonts the user added: files dropped in their own font directories, plus
+/// font packages installed after the base image. `fc-list` counts every style
+/// Noto ships; that number says nothing about the user.
+fn count_user_fonts(paths: &Paths, installed_at: Option<DateTime<FixedOffset>>) -> usize {
+    let mut count = count_font_files(&paths.home.join(".local/share/fonts"))
+        + count_font_files(&paths.home.join(".fonts"));
+    if let Some(installed_at) = installed_at {
+        count += count_font_packages_after(paths, installed_at + Duration::days(1));
+    }
+    count
+}
+
+fn count_font_files(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            entry.path().is_file()
+                && entry
+                    .path()
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .map(|extension| {
+                        matches!(
+                            extension.to_lowercase().as_str(),
+                            "ttf" | "otf" | "ttc" | "woff" | "woff2"
+                        )
+                    })
+                    .unwrap_or(false)
+        })
+        .count()
+}
+
+fn count_font_packages_after(paths: &Paths, cutoff: DateTime<FixedOffset>) -> usize {
+    let mut packages: HashSet<String> = HashSet::new();
+    for path in paths.pacman_logs() {
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in raw.lines() {
+            let Some(rest) = line.split_once("] [ALPM] installed ") else {
+                continue;
+            };
+            let Some(stamp) = rest.0.strip_prefix('[') else {
+                continue;
+            };
+            let Ok(at) = DateTime::parse_from_str(stamp, "%Y-%m-%dT%H:%M:%S%z") else {
+                continue;
+            };
+            if at <= cutoff {
+                continue;
+            }
+            let package = rest
+                .1
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_lowercase();
+            if is_font_package(&package) {
+                packages.insert(package);
+            }
+        }
+    }
+    packages.len()
+}
+
+fn is_font_package(package: &str) -> bool {
+    if matches!(
+        package,
+        "fontconfig" | "fontconfig1" | "font-util" | "xorg-fonts-encodings"
+    ) {
+        return false;
+    }
+    package.contains("font")
+        || package.starts_with("ttf-")
+        || package.starts_with("otf-")
+        || package.contains("nerd")
+        || package.contains("noto")
+        || package.contains("emoji")
 }
 
 fn dir_names(dir: &Path) -> Vec<String> {
@@ -504,5 +603,52 @@ bindings = SUPER, Y, exec, not-a-bind
             actions,
             vec!["killactive", "exec", "movewindow", "exec", "exec"]
         );
+    }
+
+    #[test]
+    fn counts_only_user_units() {
+        let dir = fixture("units");
+        std::fs::write(dir.join("mine.service"), "").unwrap();
+        std::fs::write(dir.join("your-omarchy-track.service"), "").unwrap();
+        std::fs::write(dir.join("old.service.bak.20260101"), "").unwrap();
+        std::fs::create_dir_all(dir.join("default.target.wants")).unwrap();
+        assert_eq!(count_user_units(&dir), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn counts_only_plugins_added_on_top_of_the_base_image() {
+        let user = r#"{"a":{},"b":{},"c":{}}"#;
+        let baseline = r#"{"a":{},"b":{}}"#;
+        assert_eq!(added_plugins(user, baseline), 1);
+        assert_eq!(added_plugins(user, ""), 3);
+    }
+
+    #[test]
+    fn recognises_font_packages() {
+        assert!(is_font_package("ttf-nunito"));
+        assert!(is_font_package("noto-fonts-extra"));
+        assert!(is_font_package("ttf-jetbrains-mono-nerd"));
+        assert!(!is_font_package("fontconfig"));
+        assert!(!is_font_package("firefox"));
+    }
+
+    #[test]
+    fn counts_font_packages_after_the_base_install() {
+        let home = fixture("fonts");
+        let log = home.join("var/log");
+        std::fs::create_dir_all(&log).unwrap();
+        std::fs::write(
+            log.join("pacman.log"),
+            "[2026-07-30T23:33:00+0530] [ALPM] installed ttf-base (1)\n\
+             [2026-08-03T12:37:58+0530] [ALPM] installed ttf-nunito (3.601-3)\n\
+             [2026-08-04T12:37:58+0530] [ALPM] installed firefox (1)\n",
+        )
+        .unwrap();
+        let paths = Paths::at(&home);
+        let cutoff =
+            DateTime::parse_from_str("2026-07-31T23:33:00+0530", "%Y-%m-%dT%H:%M:%S%z").unwrap();
+        assert_eq!(count_font_packages_after(&paths, cutoff), 1);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

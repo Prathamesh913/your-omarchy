@@ -28,9 +28,13 @@ pub fn collect(paths: &Paths) -> Screen {
 }
 
 pub fn parse(raw: &str) -> Screen {
-    let Ok(days) = parse_days(raw) else {
-        return Screen::default();
-    };
+    parse_days(raw).map(from_days).unwrap_or_default()
+}
+
+/// Recompute every derived field after merging the live `omasot` file with the
+/// durable daily rollups. The live file keeps ~30 days; the store keeps the
+/// whole install.
+pub fn from_days(days: Days) -> Screen {
     if days.is_empty() {
         return Screen::default();
     }

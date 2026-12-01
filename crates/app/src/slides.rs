@@ -22,6 +22,9 @@ pub struct HeatmapDay {
     pub buckets: Vec<u32>,
     /// (app label, focused seconds) for the day, already sorted.
     pub top_apps: Vec<(String, u64)>,
+    /// False for days before screen tracking began. The year view keeps the
+    /// full install range so the empty weeks are visible, not skipped.
+    pub measured: bool,
 }
 
 /// One event on the "spine" timeline. The short date is what the line shows;
@@ -92,6 +95,8 @@ pub enum Slide {
         items: u64,
         images: u64,
         domains: Vec<(String, usize)>,
+        /// Text entries whose hosts are listed; the history is newest-first.
+        recent: usize,
         /// Entries observed while tracking; 0 on a fresh machine.
         copies: u64,
     },
@@ -115,6 +120,8 @@ pub enum Slide {
         title: String,
         /// Weeks read better with days as rows and hours across the top.
         days_as_rows: bool,
+        /// The yearly deck gets a seven-row calendar instead of 24-hour rows.
+        yearly: bool,
     },
     ScreenTime {
         total: String,
@@ -167,6 +174,7 @@ pub enum Slide {
         value: u64,
         unit: String,
         caption: String,
+        icon: Option<std::path::PathBuf>,
     },
     Rows {
         headline: String,
@@ -196,6 +204,7 @@ pub enum Slide {
     },
     Finale {
         rows: Vec<(String, String)>,
+        icons: Vec<Option<std::path::PathBuf>>,
         year: i32,
         hostname: String,
     },
@@ -225,14 +234,20 @@ impl Slide {
             Slide::InstallDay { .. } => "pacman.log \u{00b7} installs grouped by day",
             Slide::FirstPlugin { .. } => "~/.config/omarchy/plugins/*/manifest.json",
             Slide::Garden { .. } => "plugin manifests \u{00b7} author matches git USER",
-            Slide::Heatmap { .. } => "~/.local/state/screentime.json (omasot)",
-            Slide::ScreenTime { .. } => "~/.local/state/screentime.json (omasot)",
+            Slide::Heatmap { yearly, .. } => {
+                if *yearly {
+                    "daily store + ~/.local/state/screentime.json"
+                } else {
+                    "~/.local/state/screentime.json (omasot)"
+                }
+            }
+            Slide::ScreenTime { .. } => "daily store + ~/.local/state/screentime.json",
             Slide::Apps { .. } => "~/.local/state/your-omarchy/events.jsonl",
             Slide::Desks { .. } => "your-omarchy store \u{00b7} workspace_focus",
             Slide::Terminal { .. } => "~/.bash_history",
             Slide::Shipped { .. } => "~/Projects/*/.git \u{00b7} authored commits",
             Slide::Binds { .. } => "~/.config/hypr/bindings.conf",
-            Slide::Toolkit { .. } => "~/.local/bin, lazy-lock.json, systemctl, fc-list",
+            Slide::Toolkit { .. } => "~/.local/bin, lazy-lock.json, user units, user fonts",
             Slide::Clipboard { .. } => "~/.local/state/omarchy/clipboard-history.json",
             Slide::Agents { .. } => "~/.local/state/omarchy/agents/usage/*.json",
             Slide::Aesthetic { .. } => "~/.local/state/omarchy/current/theme + hypr",
@@ -406,39 +421,50 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
     let screen = &wrapped.screen;
     if !screen.days.is_empty() {
         let store = Store::at(paths.your_omarchy_state());
-        let columns: Vec<HeatmapDay> = screen
-            .days
-            .iter()
-            .map(|(date, hours)| {
-                let mut row = vec![0u32; 24];
+        let start = wrapped
+            .installed_at
+            .map(|at| at.date_naive())
+            .or(screen.first_day)
+            .unwrap_or_else(|| Local::now().date_naive());
+        let end = screen.last_day.unwrap_or_else(|| Local::now().date_naive());
+        let mut columns = Vec::new();
+        let mut date = start;
+        while date <= end {
+            let hours = screen.days.get(&date);
+            let mut row = vec![0u32; 24];
+            if let Some(hours) = hours {
                 for (hour, minutes) in hours {
                     if (*hour as usize) < 24 {
                         row[*hour as usize] = *minutes;
                     }
                 }
-                let top_apps = store
-                    .day(*date)
+            }
+            let measured = hours.is_some();
+            let top_apps = if measured {
+                store
+                    .day(date)
                     .map(|day| top_apps(&day.focus, 4))
-                    .unwrap_or_default();
-                HeatmapDay {
-                    label: month_day(*date),
-                    date: Some(*date),
-                    buckets: row,
-                    top_apps,
-                }
-            })
-            .collect();
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            columns.push(HeatmapDay {
+                label: month_day(date),
+                date: Some(date),
+                buckets: row,
+                top_apps,
+                measured,
+            });
+            date += chrono::Duration::days(1);
+        }
         let max = columns
             .iter()
-            .flat_map(|day| day.buckets.iter())
-            .copied()
+            .filter(|day| day.measured)
+            .map(|day| day.buckets.iter().sum::<u32>())
             .max()
             .unwrap_or(1)
             .max(1);
-        let span = match (screen.first_day, screen.last_day) {
-            (Some(first), Some(last)) => format!("{} → {}", month_day(first), month_day(last)),
-            _ => String::new(),
-        };
+        let span = format!("{} → {}", month_day(start), month_day(end));
         slides.push(Slide::Heatmap {
             columns,
             max,
@@ -448,8 +474,9 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
                 .busiest_day
                 .map(|(day, minutes)| format!("{} · {}", month_day(day), span_minutes(minutes)))
                 .unwrap_or_default(),
-            title: "The shape of your last 31 days".into(),
+            title: "The shape of your year".into(),
             days_as_rows: false,
+            yearly: true,
         });
     }
     if screen.total_minutes > 0 {
@@ -475,18 +502,20 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
     }
 
     if wrapped.tracked_minutes_total() >= MIN_TRACKED_MINUTES {
-        let rows = wrapped
-            .apps
-            .iter()
-            .filter(|usage| {
-                usage.seconds >= 60 && !your_omarchy_core::text::is_self_app(&usage.app)
-            })
-            .take(5)
-            .map(|usage| {
-                let app = your_omarchy_core::icons::lookup(paths, &usage.app);
-                (app.name, span_seconds(usage.seconds), app.icon)
-            })
-            .collect::<Vec<_>>();
+        let rows = merged_focus(
+            paths,
+            wrapped
+                .apps
+                .iter()
+                .filter(|usage| {
+                    usage.seconds >= 60 && !your_omarchy_core::text::is_self_app(&usage.app)
+                })
+                .map(|usage| (usage.app.clone(), usage.seconds)),
+            5,
+        )
+        .into_iter()
+        .map(|(name, seconds, icon)| (name, span_seconds(seconds), icon))
+        .collect::<Vec<_>>();
         if !rows.is_empty() {
             let game_seconds: u64 = wrapped
                 .apps
@@ -522,23 +551,23 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
             });
 
             if game_seconds >= 30 * 60 {
-                let top_games: Vec<(String, String)> = wrapped
-                    .apps
-                    .iter()
-                    .filter(|usage| {
-                        let lower = usage.app.to_lowercase();
-                        ["heroic", "gamescope", "steam", "lutris", "wine", "proton"]
-                            .iter()
-                            .any(|needle| lower.contains(needle))
-                    })
-                    .take(5)
-                    .map(|usage| {
-                        (
-                            your_omarchy_core::icons::lookup(paths, &usage.app).name,
-                            span_seconds(usage.seconds),
-                        )
-                    })
-                    .collect();
+                let top_games: Vec<(String, String)> = merged_focus(
+                    paths,
+                    wrapped
+                        .apps
+                        .iter()
+                        .filter(|usage| {
+                            let lower = usage.app.to_lowercase();
+                            ["heroic", "gamescope", "steam", "lutris", "wine", "proton"]
+                                .iter()
+                                .any(|needle| lower.contains(needle))
+                        })
+                        .map(|usage| (usage.app.clone(), usage.seconds)),
+                    5,
+                )
+                .into_iter()
+                .map(|(name, seconds, _)| (name, span_seconds(seconds)))
+                .collect();
                 slides.push(Slide::WorkVsPlay {
                     play_seconds: game_seconds,
                     work_seconds,
@@ -558,6 +587,7 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
                     app_label_with(paths, &flow.main_app),
                     full_date(flow.date)
                 ),
+                icon: your_omarchy_core::icons::lookup(paths, &flow.main_app).icon,
             });
         }
     }
@@ -797,6 +827,7 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
             items: wrapped.shell.clipboard_items as u64,
             images: wrapped.shell.clipboard_images as u64,
             domains: wrapped.shell.clipboard_domains.clone(),
+            recent: wrapped.shell.clipboard_recent_text,
             copies: wrapped.clipboard_copies,
         });
     }
@@ -1003,8 +1034,22 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
             format!("{} days", wrapped.screen.longest_streak),
         ));
     }
+    let icons = merged_focus(
+        paths,
+        wrapped
+            .apps
+            .iter()
+            .filter(|usage| !your_omarchy_core::text::is_self_app(&usage.app))
+            .map(|usage| (usage.app.clone(), usage.seconds)),
+        6,
+    )
+    .into_iter()
+    .map(|(_, _, icon)| icon)
+    .collect();
+
     slides.push(Slide::Finale {
         rows,
+        icons,
         year,
         hostname: host_label(&wrapped.system.hostname),
     });
@@ -1076,6 +1121,30 @@ pub fn app_label(class: &str) -> String {
 /// `T3 Code (Nightly)` instead of a title-cased reverse-DNS string.
 pub fn app_label_with(paths: &your_omarchy_core::Paths, class: &str) -> String {
     your_omarchy_core::icons::lookup(paths, class).name
+}
+
+/// Different window classes can resolve to the same app. Steam ships
+/// `steam` and `steamwebhelper`; both are "Steam" to a person. Merge by the
+/// display name so the deck never shows the same row twice.
+fn merged_focus(
+    paths: &your_omarchy_core::Paths,
+    apps: impl Iterator<Item = (String, u64)>,
+    limit: usize,
+) -> Vec<(String, u64, Option<std::path::PathBuf>)> {
+    let mut merged: Vec<(String, u64, Option<std::path::PathBuf>)> = Vec::new();
+    for (class, seconds) in apps {
+        if seconds == 0 {
+            continue;
+        }
+        let app = your_omarchy_core::icons::lookup(paths, &class);
+        match merged.iter_mut().find(|(name, _, _)| name == &app.name) {
+            Some((_, total, _)) => *total += seconds,
+            None => merged.push((app.name, seconds, app.icon)),
+        }
+    }
+    merged.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    merged.truncate(limit);
+    merged
 }
 
 /// Hyprland workspace ids are "1", "2", "special", or a custom name.
@@ -1184,11 +1253,17 @@ fn terminal_caption(top: &[(String, usize)]) -> String {
 
 /// The busiest apps of one day, for the heatmap hover card.
 fn top_apps(focus: &BTreeMap<String, u64>, limit: usize) -> Vec<(String, u64)> {
-    let mut apps: Vec<(String, u64)> = focus
-        .iter()
-        .filter(|(_, seconds)| **seconds > 0)
-        .map(|(app, seconds)| (app_label(app), *seconds))
-        .collect();
+    let mut apps: Vec<(String, u64)> = Vec::new();
+    for (app, seconds) in focus {
+        if *seconds == 0 {
+            continue;
+        }
+        let label = app_label(app);
+        match apps.iter_mut().find(|(name, _)| name == &label) {
+            Some((_, total)) => *total += seconds,
+            None => apps.push((label, *seconds)),
+        }
+    }
     apps.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     apps.truncate(limit);
     apps
@@ -1287,6 +1362,7 @@ pub fn build_period(paths: &your_omarchy_core::Paths, period: Period, who: &str)
                     app_label_with(paths, &flow.main_app),
                     month_day(flow.date)
                 ),
+                icon: your_omarchy_core::icons::lookup(paths, &flow.main_app).icon,
             });
         }
     }
@@ -1380,6 +1456,7 @@ pub fn build_period(paths: &your_omarchy_core::Paths, period: Period, who: &str)
                     date: Some(*date),
                     buckets,
                     top_apps: top_apps(&day.focus, 4),
+                    measured: true,
                 }
             })
             .collect::<Vec<_>>();
@@ -1401,6 +1478,7 @@ pub fn build_period(paths: &your_omarchy_core::Paths, period: Period, who: &str)
                 .unwrap_or_default(),
             title: format!("The shape of your {noun}"),
             days_as_rows: weekly,
+            yearly: false,
         });
     }
 
@@ -1409,6 +1487,7 @@ pub fn build_period(paths: &your_omarchy_core::Paths, period: Period, who: &str)
             value: summary.commits as u64,
             unit: "commits".into(),
             caption: format!("authored this {noun}."),
+            icon: None,
         });
     }
 
@@ -1422,6 +1501,7 @@ pub fn build_period(paths: &your_omarchy_core::Paths, period: Period, who: &str)
             value: summary.installs as u64,
             unit: "packages".into(),
             caption: format!("installed this {noun}.{upgrades}"),
+            icon: None,
         });
     }
 
