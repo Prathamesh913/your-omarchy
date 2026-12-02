@@ -67,8 +67,7 @@ def day_file(date: dt.date, index: int) -> dict:
         "upgrades": random.choice([0, 0, 0, 3, 9]),
         "commits": random.choice([0, 1, 2, 3, 5, 8, 12]),
         "plugins": [],
-        "clipboard_items": 0,
-        "clipboard_images": 0,
+        "clipboard_copies": random.randint(0, 6),
         "agents": {"opencode": random.randint(20_000, 400_000)},
         "sources": {"focus": "measured", "screen": "measured"},
     }
@@ -155,6 +154,15 @@ def pacman_log(root: pathlib.Path) -> None:
             f"[2026-09-0{len(name) % 9 + 1}T12:00:00+0530] [PACMAN] Running 'pacman -U --needed --noconfirm /home/demo/.cache/yay/{name}/{name}-1.0-1-x86_64.pkg.tar.zst'"
         )
 
+    # A few font packages installed after the base image so the toolkit slide
+    # can show the user-added vs pre-installed distinction.
+    for index, package in enumerate(
+        ["ttf-demo-serif", "ttf-demo-mono", "noto-fonts-extra"]
+    ):
+        lines.append(
+            f"[2026-08-{15 + index}T12:00:00+0530] [ALPM] installed {package} (1.0-1)"
+        )
+
     # Keep the counts the parser will read consistent with the totals above.
     write(root / "var/log/pacman.log", "\n".join(lines) + "\n")
     print(f"  pacman: {install_total + 8} installs, {upgrade_total} upgrades")
@@ -201,7 +209,7 @@ def clipboard(root: pathlib.Path) -> None:
         "https://x.com/demo/status/1",
     ]
     items = []
-    for index in range(60):
+    for index in range(500):
         if index % 7 == 0:
             items.append({"type": "image", "path": "/tmp/demo.png", "capturedAt": "Sunday 10:00"})
         else:
@@ -216,15 +224,19 @@ def clipboard(root: pathlib.Path) -> None:
 
 
 def plugins(root: pathlib.Path) -> None:
-    for folder, name, author in [
-        ("io.github.demo.quicknotes", "Quick Notes", "Demo"),
-        ("io.github.demo.launcher", "Launcher", "Demo"),
-        ("io.github.demo.powerwatch", "Power Watch", "Demo"),
-        *[(folder, name, author) for folder, name, author in THIRD_PARTY],
-    ]:
+    entries = [
+        ("io.github.demo.quicknotes", "Quick Notes", "Demo", "2026-08-19"),
+        ("io.github.demo.launcher", "Launcher", "Demo", "2026-09-02"),
+        ("io.github.demo.powerwatch", "Power Watch", "Demo", "2026-10-11"),
+        ("omaland", "Omaland", "Bobby", "2026-08-12"),
+        ("omaconnect", "OmaConnect", "Jitendra", "2026-08-15"),
+        ("omasot", "Screen Time", "Kamal", "2026-08-15"),
+        ("plugin-updates", "Plugin updates", "szalikdev", "2026-08-16"),
+    ]
+    for folder, name, author, installed in entries:
+        path = root / f".config/omarchy/plugins/{folder}/manifest.json"
         write(
-            root
-            / f".config/omarchy/plugins/{folder}/manifest.json",
+            path,
             json.dumps(
                 {
                     "schemaVersion": 1,
@@ -237,6 +249,8 @@ def plugins(root: pathlib.Path) -> None:
                 }
             ),
         )
+        stamp = dt.datetime.fromisoformat(installed + "T12:00:00+05:30").timestamp()
+        os.utime(path, (stamp, stamp))
 
 
 def agents(root: pathlib.Path) -> None:
@@ -289,7 +303,9 @@ def git_repos(root: pathlib.Path) -> None:
         (path / "README.md").write_text(f"# {name}\n")
         subprocess.run(["git", "init", "-q"], cwd=path, check=True)
         for index in range(commits):
-            date = (TODAY - dt.timedelta(days=index % 60)).isoformat() + "T10:00:00+05:30"
+            step = 80.0 / max(commits - 1, 1)
+            days_ago = int(90 - index * step)
+            date = (TODAY - dt.timedelta(days=days_ago)).isoformat() + "T10:00:00+05:30"
             env = os.environ.copy()
             env.update(
                 {
@@ -318,7 +334,12 @@ def desktop(root: pathlib.Path) -> None:
         binds.append(f"bindd = SUPER, {key}, Demo action {index}, exec, demo-command-{index}")
     write(root / ".config/hypr/bindings.conf", "\n".join(binds) + "\n")
 
-    plugins = {f"plugin-{index}": {"commit": "demo", "version": "1.0.0"} for index in range(42)}
+    baseline = pathlib.Path("/usr/share/omarchy-nvim/config/lazy-lock.json")
+    plugins = {}
+    if baseline.exists():
+        plugins = json.loads(baseline.read_text())
+    plugins["demo-notes"] = {"commit": "demo", "version": "1.0.0"}
+    plugins["demo-theme"] = {"commit": "demo", "version": "1.0.0"}
     write(root / ".config/nvim/lazy-lock.json", json.dumps(plugins, indent=2))
 
     for index in range(12):
@@ -326,6 +347,12 @@ def desktop(root: pathlib.Path) -> None:
         script.parent.mkdir(parents=True, exist_ok=True)
         script.write_text("#!/bin/sh\necho demo\n")
         script.chmod(0o755)
+
+    # Units the user added, plus one font file, so the toolkit counts are not
+    # all zeros in the demo screenshots.
+    for unit in ["demo-agent.service", "demo-sync.service", "demo-backup.timer"]:
+        write(root / f".config/systemd/user/{unit}", "[Unit]\nDescription=Demo\n")
+    write(root / ".local/share/fonts/DemoSerif.ttf", "demo")
 
 
 def main() -> None:

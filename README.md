@@ -153,6 +153,21 @@ heatmap spans the whole install and leaves ghost cells where screen tracking did
 the slide says how many days have real data. Hover a dot on the year's timeline to expand its
 full date and detail.
 
+### More slides
+
+| | |
+| --- | --- |
+| **The year, one cell per day** | **Where the time went** |
+| ![The year heatmap](docs/heatmap.png) | ![Most used apps](docs/most-used.png) |
+| **The longest flow, with its app** | **The toolkit you actually built** |
+| ![Longest flow](docs/numbers.png) | ![Toolkit](docs/toolkit.png) |
+| **The clipboard, recent first** | **Your archetype** |
+| ![Clipboard](docs/clipboard.png) | ![Archetype](docs/archetype.png) |
+| **From wiped disk to here** | **The wrap** |
+| ![The year timeline](docs/timeline.png) | ![The finale](docs/finale.png) |
+
+All screenshots use the synthetic demo home; none contain real personal data.
+
 ### SSH, headless and plain terminals
 
 ```sh
