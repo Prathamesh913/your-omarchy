@@ -541,11 +541,18 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
             } else {
                 String::new()
             };
+            let tracked_span = match (wrapped.focus_first_day, wrapped.focus_last_day) {
+                (Some(first), Some(last)) => {
+                    format!(" ({} → {})", month_day(first), month_day(last))
+                }
+                _ => String::new(),
+            };
             slides.push(Slide::Apps {
                 rows,
                 caption: format!(
-                    "{} of focused time since tracking began.{}",
+                    "{} of focused time since tracking began{}.{}",
                     span_minutes(wrapped.tracked_minutes_total()),
+                    tracked_span,
                     play_note
                 ),
             });

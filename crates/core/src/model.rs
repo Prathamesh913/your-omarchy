@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use chrono::{DateTime, Datelike, FixedOffset, Local};
+use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate};
 
 use crate::paths::Paths;
 use crate::store::{FlowSession, Store};
@@ -25,6 +25,9 @@ pub struct Wrapped {
     pub git: Git,
     /// Focus time per app, from the interval log the tracker writes.
     pub apps: Vec<tracked::AppUsage>,
+    /// First and last store days that actually contain focus time.
+    pub focus_first_day: Option<NaiveDate>,
+    pub focus_last_day: Option<NaiveDate>,
     /// Workspace name -> dwell seconds, biggest first.
     pub workspaces: Vec<(String, u64)>,
     /// (workspace, app that owned it, seconds in that app).
@@ -59,6 +62,8 @@ impl Wrapped {
             system: System::default(),
             git: Git::default(),
             apps: Vec::new(),
+            focus_first_day: None,
+            focus_last_day: None,
             workspaces: Vec::new(),
             workspace_roles: Vec::new(),
             longest_flow: None,
@@ -208,6 +213,16 @@ impl Wrapped {
         if let Some(year) = self.year {
             days.retain(|day| day.date.year() == year);
         }
+        self.focus_first_day = days
+            .iter()
+            .filter(|day| !day.focus.is_empty())
+            .map(|day| day.date)
+            .min();
+        self.focus_last_day = days
+            .iter()
+            .filter(|day| !day.focus.is_empty())
+            .map(|day| day.date)
+            .max();
 
         // `omasot` keeps roughly 30 days. The daily rollups keep the whole
         // install, so use them for dates the live file no longer has. Overlap

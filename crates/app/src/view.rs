@@ -659,14 +659,27 @@ impl Render for Deck {
                 )
                 .into_any_element()
         };
-        let mut center = div()
-            .flex()
-            .flex_col()
-            .flex_grow()
-            .justify_center()
-            .child(slide_element);
-        if show_studio {
-            center = center.child(self.studio_controls(accent, &palette, cx));
+        let scrollable = matches!(self.slides.get(index), Some(Slide::Finale { .. }));
+        let mut center = div().flex().flex_col().flex_grow();
+        if scrollable {
+            let mut scroll_content = div().flex().flex_col().w_full().child(slide_element);
+            if show_studio {
+                scroll_content = scroll_content.child(self.studio_controls(accent, &palette, cx));
+            }
+            center = center.child(
+                div()
+                    .id("deck-center")
+                    .flex_1()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .scrollbar_width(px(6.))
+                    .child(scroll_content),
+            );
+        } else {
+            center = center.justify_center().child(slide_element);
+            if show_studio {
+                center = center.child(self.studio_controls(accent, &palette, cx));
+            }
         }
 
         page = page.child(center).child(footer(
@@ -2657,9 +2670,15 @@ fn render_slide(
             year,
             hostname,
         } => {
+            let row_width = width.min(760.);
+            let title_size = if width >= 900.0 { 108.0 } else { 84.0 };
             let mut grid = column(px(10.));
             for (order, (label, value)) in rows.iter().enumerate() {
-                grid = grid.child(staged(stat_line(label, value, palette), index, order));
+                grid = grid.child(staged(
+                    stat_line_w(label, value, row_width, palette),
+                    index,
+                    order,
+                ));
             }
             let mut strip = div().flex().items_center().gap(px(10.));
             for icon in icons.iter().flatten() {
@@ -2675,21 +2694,39 @@ fn render_slide(
                         .child(app_icon(icon, 38.)),
                 );
             }
-            column(px(26.))
-                .child(display("That's a wrap.", 118.0, palette.foreground()))
-                .child(body(
-                    &format!("{year} on {hostname}, by the numbers."),
-                    26.0,
-                    soft,
-                ))
+            let side = div()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(px(8.))
                 .child(mono(
                     "the apps that carried the year",
                     12.0,
                     palette.tint_alpha("foreground", 0.55),
                     0.08,
                 ))
-                .child(strip)
-                .child(row(px(760.)).child(grid))
+                .child(strip);
+            let mut header = div()
+                .flex()
+                .items_end()
+                .justify_between()
+                .w(px(width.min(1040.)))
+                .child(div().flex_1().child(display(
+                    "That's a wrap.",
+                    title_size,
+                    palette.foreground(),
+                )));
+            if width >= 900.0 {
+                header = header.child(side);
+            }
+            column(px(18.))
+                .child(header)
+                .child(body(
+                    &format!("{year} on {hostname}, by the numbers."),
+                    26.0,
+                    soft,
+                ))
+                .child(row(px(row_width)).child(grid))
                 .into_any_element()
         }
     }
