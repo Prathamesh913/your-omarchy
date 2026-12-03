@@ -2096,18 +2096,44 @@ fn render_slide(
         Slide::Clipboard {
             items,
             images,
-            domains,
-            recent,
+            recent_items,
             copies,
         } => {
             let mut list = column(px(8.));
-            for (order, (host, count)) in domains.iter().enumerate() {
+            for (order, (kind, text, when)) in recent_items.iter().enumerate() {
+                let (label, detail) = match kind.as_str() {
+                    "image" => (
+                        "SCREENSHOT".to_string(),
+                        if when.is_empty() {
+                            "retained image".to_string()
+                        } else {
+                            when.clone()
+                        },
+                    ),
+                    "url" => ("URL".to_string(), clip_preview(text)),
+                    _ => ("TEXT".to_string(), clip_preview(text)),
+                };
                 list = list.child(staged(
-                    stat_line(host, &format!("{count}×"), palette),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(14.))
+                        .w(px(820.))
+                        .pb(px(10.))
+                        .border_b_1()
+                        .border_color(palette.surface())
+                        .child(
+                            div()
+                                .w(px(92.))
+                                .child(mono(&label, 11.0, palette.muted(), 0.08)),
+                        )
+                        .child(mono(&detail, 18.0, palette.foreground(), 0.0))
+                        .into_any_element(),
                     index,
                     order,
                 ));
             }
+            let shown = recent_items.len();
             column(px(18.))
                 .child(body("Things you copied:", 26.0, soft))
                 .child(counted(
@@ -2120,14 +2146,14 @@ fn render_slide(
                 .child(body(
                     &if *copies > 0 {
                         format!(
-                            "copied since tracking began. Recent hosts come from the last {} text entries; Omarchy keeps {} items, {images} screenshots among them.",
-                            thousands(*recent as u64),
+                            "copied since tracking began. Latest {} entries from Omarchy's {} item history, newest first; {images} screenshots among them.",
+                            thousands(shown as u64),
                             thousands(*items)
                         )
                     } else {
                         format!(
-                            "kept — recent hosts from the last {} text entries. Omarchy only keeps the latest {}, so this is a window, not a total. {images} were screenshots.",
-                            thousands(*recent as u64),
+                            "kept — latest {} entries from Omarchy's {} item history, newest first. {images} screenshots among them.",
+                            thousands(shown as u64),
                             thousands(*items)
                         )
                     },
@@ -3006,6 +3032,16 @@ fn render_slide(
                 left.into_any_element()
             }
         }
+    }
+}
+
+fn clip_preview(text: &str) -> String {
+    let mut chars = text.chars();
+    let preview: String = chars.by_ref().take(72).collect();
+    if chars.next().is_some() {
+        format!("{preview}…")
+    } else {
+        preview
     }
 }
 

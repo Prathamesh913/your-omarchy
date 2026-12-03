@@ -94,9 +94,8 @@ pub enum Slide {
     Clipboard {
         items: u64,
         images: u64,
-        domains: Vec<(String, usize)>,
-        /// Text entries whose hosts are listed; the history is newest-first.
-        recent: usize,
+        /// (kind, preview, capturedAt) for the newest entries.
+        recent_items: Vec<(String, String, String)>,
         /// Entries observed while tracking; 0 on a fresh machine.
         copies: u64,
     },
@@ -833,8 +832,7 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
         slides.push(Slide::Clipboard {
             items: wrapped.shell.clipboard_items as u64,
             images: wrapped.shell.clipboard_images as u64,
-            domains: wrapped.shell.clipboard_domains.clone(),
-            recent: wrapped.shell.clipboard_recent_text,
+            recent_items: wrapped.shell.clipboard_recent.clone(),
             copies: wrapped.clipboard_copies,
         });
     }
@@ -945,6 +943,13 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
         true,
     ));
     events.sort_by_key(|(date, _, _, _)| *date);
+    // A machine's story starts at day zero. Git history can predate the disk
+    // wipe when the user has older repositories; those commits are not events
+    // in this timeline.
+    if let Some(installed) = wrapped.installed_at {
+        let day_zero = installed.date_naive();
+        events.retain(|(date, _, _, _)| *date >= day_zero);
+    }
     events.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
 
     if events.len() > 2 {

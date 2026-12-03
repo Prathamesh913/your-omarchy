@@ -363,10 +363,10 @@ animate = true
 ## Development
 
 ```sh
-cargo test        # 129 tests: parsers, store, periods, summaries, archetypes, cards, TUI, track
+cargo test        # 128 tests: parsers, store, periods, summaries, archetypes, cards, TUI, track
 cargo fmt --all
 cargo clippy --workspace -- -D warnings
-scripts/package-release.sh 0.3.0   # builds the release tarball
+scripts/package-release.sh 0.3.1   # builds the release tarball
 ```
 
 Screenshots use a synthetic home so no real data leaks:
@@ -382,11 +382,11 @@ A manual QA script for every surface is in [docs/testing.md](docs/testing.md).
 
 1. Bump `version` in the root `Cargo.toml` under `[workspace.package]`.
 2. Push `main` first; CI runs the test suite on it.
-3. `git tag v0.3.0 && git push origin v0.3.0` — CI builds the tarball and attaches it to the
+3. `git tag v0.3.1 && git push origin v0.3.1` — CI builds the tarball and attaches it to the
    release with notes generated from commits.
 4. Upload `docs/social-preview.png` in the repository settings for link previews.
 
-Local dry run: `./scripts/package-release.sh 0.3.0`.
+Local dry run: `./scripts/package-release.sh 0.3.1`.
 
 ## Uninstall
 

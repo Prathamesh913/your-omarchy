@@ -372,8 +372,7 @@ fn frame(slide: &Slide) -> Frame {
         Slide::Clipboard {
             items,
             images,
-            domains,
-            recent: _,
+            recent_items,
             copies,
         } => Frame {
             kicker,
@@ -387,9 +386,23 @@ fn frame(slide: &Slide) -> Frame {
                     "kept — Omarchy only keeps the latest 500, so this is a window, not a total. {images} of them were screenshots."
                 )
             },
-            rows: domains
+            rows: recent_items
                 .iter()
-                .map(|(host, count)| (host.clone(), format!("{count}×")))
+                .map(|(kind, text, when)| {
+                    let label = match kind.as_str() {
+                        "image" => "SCREENSHOT",
+                        "url" => "URL",
+                        _ => "TEXT",
+                    };
+                    (
+                        label.to_string(),
+                        if kind == "image" {
+                            when.clone()
+                        } else {
+                            text.clone()
+                        },
+                    )
+                })
                 .collect(),
         },
         Slide::FirstPlugin {

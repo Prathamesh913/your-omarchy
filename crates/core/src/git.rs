@@ -109,7 +109,7 @@ const DEFAULT_PROJECT_DIRS: [&str; 8] = [
     "git",
 ];
 
-pub fn collect(paths: &Paths, year: Option<i32>) -> Git {
+pub fn collect(paths: &Paths, year: Option<i32>, since: Option<NaiveDate>) -> Git {
     let roots = project_roots(paths);
     let repos = find_repositories(&roots);
     let mut git = Git::default();
@@ -150,10 +150,7 @@ pub fn collect(paths: &Paths, year: Option<i32>) -> Git {
         let stamps = if let Some(year) = year {
             stamps
                 .lines()
-                .filter(|line| {
-                    line.trim().starts_with(&format!("{year}-"))
-                        || parse_hour(line).is_some() && true
-                })
+                .filter(|line| line.trim().starts_with(&format!("{year}-")))
                 .collect::<Vec<_>>()
                 .join("\n")
         } else {
@@ -190,8 +187,16 @@ pub fn collect(paths: &Paths, year: Option<i32>) -> Git {
 
         let last = git_output(&repo, &["log", "-1", "--format=%cs"])
             .and_then(|out| parse_date(out.lines().next().unwrap_or("")));
-        let first = git_output(&repo, &["log", "--reverse", "--format=%cs"])
-            .and_then(|out| parse_date(out.lines().next().unwrap_or("")));
+        let first_since = stamps
+            .lines()
+            .filter_map(|line| chrono::DateTime::parse_from_rfc3339(line.trim()).ok())
+            .map(|at| at.date_naive())
+            .filter(|date| since.is_none_or(|cutoff| *date >= cutoff))
+            .min();
+        let first = first_since.or_else(|| {
+            git_output(&repo, &["log", "--reverse", "--format=%cs"])
+                .and_then(|out| parse_date(out.lines().next().unwrap_or("")))
+        });
         if let Some(date) = last {
             git.last_commit = Some(git.last_commit.map_or(date, |current| current.max(date)));
         }

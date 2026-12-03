@@ -206,7 +206,11 @@ impl Wrapped {
         self.agents = agents::collect(paths);
         self.shell = shell::collect(paths);
         self.system = system::collect(paths, self.installed_at);
-        self.git = git::collect(paths, self.year);
+        self.git = git::collect(
+            paths,
+            self.year,
+            self.installed_at.map(|at| at.date_naive()),
+        );
 
         let store = Store::at(paths.your_omarchy_state());
         let mut days = store.days();
