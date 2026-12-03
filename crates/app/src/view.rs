@@ -4,9 +4,8 @@ use std::time::Duration;
 use chrono::{Datelike, Duration as ChronoDuration};
 use gpui::prelude::*;
 use gpui::{
-    div, linear_color_stop, linear_gradient, px, transparent_black, Animation, AnimationExt as _,
-    AnyElement, Context, FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
-    Render, Rgba, Task, Window,
+    div, linear_color_stop, linear_gradient, px, Animation, AnimationExt as _, AnyElement, Context,
+    FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, Render, Rgba, Task, Window,
 };
 
 use crate::access;
@@ -30,10 +29,7 @@ const GRAIN: &[u8] = include_bytes!("../../../assets/grain.png");
 
 fn ensure_grain(paths: &Paths) -> PathBuf {
     let path = paths.home.join(".cache/your-omarchy/grain.png");
-    if std::fs::metadata(&path)
-        .map(|meta| meta.len() as usize == GRAIN.len())
-        .unwrap_or(false)
-    {
+    if std::fs::read(&path).ok().as_deref() == Some(GRAIN) {
         return path;
     }
     if let Some(parent) = path.parent() {
@@ -957,25 +953,73 @@ fn backdrop(palette: &Palette, accent: Rgba, animate: bool, grain: &Path) -> Any
     let wash = linear_gradient(
         118.,
         linear_color_stop(palette.surface_alpha(0.55), 0.0),
-        linear_color_stop(transparent_black(), 0.92),
+        linear_color_stop(palette.surface_alpha(0.0), 0.92),
     );
     let depth = linear_gradient(
         0.,
-        linear_color_stop(transparent_black(), 0.0),
+        linear_color_stop(palette.background_alpha(0.0), 0.0),
         linear_color_stop(palette.background_alpha(0.85), 1.0),
     );
     let text_safe = linear_gradient(
         90.,
         linear_color_stop(palette.background_alpha(0.78), 0.0),
-        linear_color_stop(transparent_black(), 0.62),
+        linear_color_stop(palette.background_alpha(0.0), 0.62),
     );
 
-    let grain_layer = div().absolute().inset_0().opacity(0.5).child(
-        gpui::img(grain.to_path_buf())
-            .object_fit(gpui::ObjectFit::Fill)
-            .w_full()
-            .h_full(),
-    );
+    let grain_layer = div()
+        .absolute()
+        .inset_0()
+        .opacity(if palette.is_light() { 0.35 } else { 0.5 })
+        .child(
+            gpui::img(grain.to_path_buf())
+                .object_fit(gpui::ObjectFit::Fill)
+                .w_full()
+                .h_full(),
+        );
+
+    // Light themes get the paper, not the aurora. Dark ink on a coloured wash
+    // turns to mud quickly, so the grain and the typography carry the light look.
+    let blobs = if palette.is_light() {
+        div().into_any_element()
+    } else {
+        div()
+            .absolute()
+            .inset_0()
+            .child(blob(
+                "blob-accent",
+                1400.,
+                -260.,
+                -320.,
+                Rgba { a: 1.0, ..accent },
+                38,
+                60.,
+                34.,
+                animate,
+            ))
+            .child(blob(
+                "blob-cool",
+                1200.,
+                1080.,
+                250.,
+                palette.hue(3),
+                54,
+                -46.,
+                38.,
+                animate,
+            ))
+            .child(blob(
+                "blob-warm",
+                1000.,
+                300.,
+                620.,
+                palette.hue(4),
+                68,
+                52.,
+                -30.,
+                animate,
+            ))
+            .into_any_element()
+    };
 
     div()
         .absolute()
@@ -983,39 +1027,7 @@ fn backdrop(palette: &Palette, accent: Rgba, animate: bool, grain: &Path) -> Any
         .overflow_hidden()
         .bg(palette.background())
         .child(div().absolute().inset_0().bg(wash))
-        .child(blob(
-            "blob-accent",
-            1400.,
-            -260.,
-            -320.,
-            Rgba { a: 1.0, ..accent },
-            38,
-            60.,
-            34.,
-            animate,
-        ))
-        .child(blob(
-            "blob-cool",
-            1200.,
-            1080.,
-            250.,
-            palette.hue(3),
-            54,
-            -46.,
-            38.,
-            animate,
-        ))
-        .child(blob(
-            "blob-warm",
-            1000.,
-            300.,
-            620.,
-            palette.hue(4),
-            68,
-            52.,
-            -30.,
-            animate,
-        ))
+        .child(blobs)
         .child(div().absolute().inset_0().bg(text_safe))
         .child(div().absolute().inset_0().bg(depth))
         .child(grain_layer)
@@ -1041,11 +1053,11 @@ fn blob(
         move |bounds, _, window, _| {
             let center = bounds.center();
             let radius = f32::from(bounds.size.width).min(f32::from(bounds.size.height)) * 0.5;
-            let steps = 56;
+            let steps = 48;
             for step in 0..steps {
                 let t = step as f32 / (steps - 1) as f32;
                 let r = radius * (1.0 - 0.92 * t);
-                let alpha = 0.0025 + 0.016 * t;
+                let alpha = 0.0025 + 0.018 * t;
                 if let Some(path) = blob_path(center, r) {
                     window.paint_path(path, Rgba { a: alpha, ..color });
                 }
@@ -1102,6 +1114,64 @@ fn blob_path(center: gpui::Point<gpui::Pixels>, radius: f32) -> Option<gpui::Pat
     );
     builder.close();
     builder.build().ok()
+}
+
+/// A generated contour sigil for the archetype slide. It is not data-bearing;
+/// it is the visual equivalent of a fingerprint, drawn from the slide accent.
+fn sigil(accent: Rgba, seed: u32) -> AnyElement {
+    let canvas = gpui::canvas(
+        |_bounds, _window, _cx| (),
+        move |bounds, _, window, _| {
+            let center = bounds.center();
+            let cx = f32::from(center.x);
+            let cy = f32::from(center.y);
+            let base = f32::from(bounds.size.width).min(f32::from(bounds.size.height)) * 0.5;
+            let rings = 6 + (seed % 3) as usize;
+            let phase = seed as f32 * 0.0001;
+            for ring in 0..rings {
+                let radius = base * (0.24 + ring as f32 * 0.105);
+                let mut builder = gpui::PathBuilder::stroke(px(1.2));
+                let segments = 96usize;
+                for step in 0..=segments {
+                    let angle = step as f32 / segments as f32 * std::f32::consts::TAU;
+                    let wobble = (angle * 3.0 + ring as f32 * 0.8 + phase).sin() * base * 0.035
+                        + (angle * 5.0 - ring as f32 * 1.2 + phase * 2.0).cos() * base * 0.018;
+                    let r = radius + wobble;
+                    let point = gpui::point(px(cx + r * angle.cos()), px(cy + r * angle.sin()));
+                    if step == 0 {
+                        builder.move_to(point);
+                    } else {
+                        builder.line_to(point);
+                    }
+                }
+                builder.close();
+                if let Ok(path) = builder.build() {
+                    window.paint_path(
+                        path,
+                        Rgba {
+                            a: 0.10 + ring as f32 * 0.012,
+                            ..accent
+                        },
+                    );
+                }
+            }
+            for step in 0..6 {
+                let angle = step as f32 / 6.0 * std::f32::consts::TAU + 0.4;
+                let r = base * 0.7;
+                let point = gpui::point(px(cx + r * angle.cos()), px(cy + r * angle.sin()));
+                if let Some(path) = blob_path(point, 4.5) {
+                    window.paint_path(path, Rgba { a: 0.5, ..accent });
+                }
+            }
+        },
+    )
+    .absolute()
+    .right(px(-10.))
+    .top(px(20.))
+    .w(px(560.))
+    .h(px(560.))
+    .opacity(0.9);
+    canvas.into_any_element()
 }
 
 /// One segment per slide. Past segments are full, the current fills as time
@@ -2605,7 +2675,7 @@ fn render_slide(
                     order,
                 ));
             }
-            column(px(18.))
+            let content = column(px(18.))
                 .child(mono("PERSONALITY READOUT", 12.0, soft, 0.08))
                 .child(chroma_display(title, 104.0, accent, palette, 1.3))
                 .child(body(tagline, 28.0, soft))
@@ -2618,7 +2688,20 @@ fn render_slide(
                         .border_color(accent)
                         .child(display(&format!("“{quote}”"), 30.0, palette.foreground())),
                 )
-                .into_any_element()
+                .into_any_element();
+            if width >= 1000.0 {
+                let seed = title.bytes().fold(2166136261u32, |hash, byte| {
+                    (hash ^ byte as u32).wrapping_mul(16777619)
+                });
+                div()
+                    .relative()
+                    .w_full()
+                    .child(sigil(accent, seed))
+                    .child(content)
+                    .into_any_element()
+            } else {
+                content
+            }
         }
 
         Slide::PeriodCover { big, label, sub } => column(px(16.))
@@ -2813,8 +2896,17 @@ fn render_slide(
             year,
             hostname,
         } => {
-            let row_width = width.min(760.);
-            let title_size = if width >= 900.0 { 108.0 } else { 84.0 };
+            let collage_width = if width >= 1500.0 { 520.0 } else { 420.0 };
+            let show_collage = width >= 1150.0 && !icons.iter().all(Option::is_none);
+            let left_width = (width - collage_width - 40.0).min(1040.0);
+            let row_width = left_width.min(760.);
+            let title_size = if width >= 1500.0 {
+                108.0
+            } else if width >= 1100.0 {
+                96.0
+            } else {
+                84.0
+            };
             let mut grid = column(px(10.));
             for (order, (label, value)) in rows.iter().enumerate() {
                 grid = grid.child(staged(
@@ -2823,56 +2915,96 @@ fn render_slide(
                     order,
                 ));
             }
-            let mut strip = div().flex().items_center().gap(px(10.));
-            for icon in icons.iter().flatten() {
-                strip = strip.child(
+            let header = div().w(px(left_width)).child(chroma_display(
+                "That's a wrap.",
+                title_size,
+                palette.foreground(),
+                palette,
+                1.8,
+            ));
+
+            let collage = if show_collage {
+                let scale = collage_width / 520.0;
+                let mut collage = div()
+                    .relative()
+                    .w(px(collage_width))
+                    .h(px(collage_width))
+                    .child(mono(
+                        "the apps that carried the year",
+                        12.0,
+                        palette.tint_alpha("foreground", 0.55),
+                        0.08,
+                    ));
+                let places = [
+                    (28.0_f32, 48.0_f32, 104.0_f32),
+                    (262.0, 8.0, 82.0),
+                    (78.0, 210.0, 92.0),
+                    (328.0, 188.0, 70.0),
+                    (198.0, 338.0, 86.0),
+                ];
+                for (order, icon) in icons.iter().flatten().take(5).enumerate() {
+                    let (x, y, size) = places[order];
+                    let (x, y, size) = (x * scale, y * scale, size * scale);
+                    collage = collage.child(
+                        div()
+                            .absolute()
+                            .left(px(x))
+                            .top(px(y))
+                            .w(px(size))
+                            .h(px(size))
+                            .rounded(px(size * 0.24))
+                            .bg(palette.hue_alpha(order, 0.55))
+                            .p(px(5.))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h_full()
+                                    .rounded(px(size * 0.2))
+                                    .bg(palette.background())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(app_icon(icon, size * 0.64)),
+                            ),
+                    );
+                }
+                collage = collage.child(
                     div()
-                        .w(px(54.))
-                        .h(px(54.))
-                        .rounded(px(12.))
-                        .bg(palette.surface())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(app_icon(icon, 38.)),
+                        .absolute()
+                        .left(px(24. * scale))
+                        .top(px(448. * scale))
+                        .rounded(px(16. * scale))
+                        .border_1()
+                        .border_color(accent)
+                        .px(px(14. * scale))
+                        .py(px(7. * scale))
+                        .child(mono(&year.to_string(), 22.0 * scale, accent, 0.0)),
                 );
-            }
-            let side = div()
-                .flex()
-                .flex_col()
-                .items_end()
-                .gap(px(8.))
-                .child(mono(
-                    "the apps that carried the year",
-                    12.0,
-                    palette.tint_alpha("foreground", 0.55),
-                    0.08,
-                ))
-                .child(strip);
-            let mut header = div()
-                .flex()
-                .items_end()
-                .justify_between()
-                .w(px(width.min(1040.)))
-                .child(div().flex_1().child(chroma_display(
-                    "That's a wrap.",
-                    title_size,
-                    palette.foreground(),
-                    palette,
-                    1.8,
-                )));
-            if width >= 900.0 {
-                header = header.child(side);
-            }
-            column(px(18.))
+                collage.into_any_element()
+            } else {
+                div().into_any_element()
+            };
+
+            let left = column(px(18.))
                 .child(header)
                 .child(body(
                     &format!("{year} on {hostname}, by the numbers."),
                     26.0,
                     soft,
                 ))
-                .child(row(px(row_width)).child(grid))
-                .into_any_element()
+                .child(row(px(row_width)).child(grid));
+
+            if show_collage {
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(40.))
+                    .child(div().w(px(left_width)).child(left))
+                    .child(collage)
+                    .into_any_element()
+            } else {
+                left.into_any_element()
+            }
         }
     }
 }

@@ -377,17 +377,17 @@ Disable it from setup (toggle 3) and confirm the timer goes inactive.
 ```sh
 bash -n install.sh
 bash -n packaging/release-install.sh
-./scripts/package-release.sh 0.2.0
+./scripts/package-release.sh 0.3.0
 ```
 
-Expected: `dist/your-omarchy-0.2.0-x86_64-linux.tar.gz` plus a `.sha256`.
+Expected: `dist/your-omarchy-0.3.0-x86_64-linux.tar.gz` plus a `.sha256`.
 
 Test the tarball's installer without touching your real install:
 
 ```sh
 rm -rf /tmp/reltest /tmp/release && mkdir -p /tmp/release
 tar -xzf dist/your-omarchy-*-x86_64-linux.tar.gz -C /tmp/release
-HOME=/tmp/reltest /tmp/release/your-omarchy-0.2.0/install.sh
+HOME=/tmp/reltest /tmp/release/your-omarchy-0.3.0/install.sh
 ls /tmp/reltest/.local/bin
 HOME=/tmp/reltest /tmp/reltest/.local/bin/your-omarchy doctor | head -3
 HOME=/tmp/reltest /tmp/reltest/.local/bin/your-omarchy --version
@@ -395,7 +395,7 @@ cat /tmp/reltest/.config/your-omarchy/config.toml
 ```
 
 Expected: both binaries, the units, the `.desktop` file, the icon and a config file under
-`/tmp/reltest`; `--version` prints `0.2.0`; `doctor` reports the backfilled days from the host's
+`/tmp/reltest`; `--version` prints `0.3.0`; `doctor` reports the backfilled days from the host's
 pacman log, not an empty store.
 
 The GitHub workflow at `.github/workflows/release.yml` builds this tarball on every `v*` tag and

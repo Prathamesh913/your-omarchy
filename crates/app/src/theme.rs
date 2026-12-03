@@ -66,6 +66,24 @@ impl Palette {
         rgb(self.get("background"))
     }
 
+    /// Light themes need a much lighter hand with the aurora; otherwise the
+    /// colour washes turn the page into grey mud.
+    pub fn is_light(&self) -> bool {
+        let value = self.get("background");
+        let channel = |shift: u32| ((value >> shift) & 0xff) as f32 / 255.0;
+        let linear = |channel: f32| {
+            if channel <= 0.03928 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let luminance = 0.2126 * linear(channel(16))
+            + 0.7152 * linear(channel(8))
+            + 0.0722 * linear(channel(0));
+        luminance > 0.5
+    }
+
     pub fn surface(&self) -> Rgba {
         rgb(self.get("lighter_background"))
     }
@@ -136,6 +154,14 @@ mod tests {
         assert_eq!(palette.get("accent"), 0x7d82d9);
         assert_eq!(palette.get("background"), 0x060b1e);
         assert_eq!(palette.get("missing"), 0xffffff);
+    }
+
+    #[test]
+    fn detects_light_themes() {
+        let light = Palette::parse("background = \"#f4efe6\"\n");
+        let dark = Palette::parse("background = \"#0c0b0c\"\n");
+        assert!(light.is_light());
+        assert!(!dark.is_light());
     }
 
     #[test]
