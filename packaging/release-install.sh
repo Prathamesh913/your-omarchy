@@ -23,7 +23,7 @@ store_titles = false
 weekly_notice = true
 # Raw events are pruned after this many days; daily rollups are kept forever.
 retention_days = 90
-# Animate slide transitions. Off for reduced motion.
+# Animate slides and the ambient aurora. Off for reduced motion.
 animate = true
 CFG
 fi

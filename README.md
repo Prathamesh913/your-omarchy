@@ -13,6 +13,9 @@ A week is short and comparative. A month adds packages and plugins. The year is 
 **Wrapped**: the day you wiped the disk, the 795-package day, the plugins you wrote, the
 heatmap of every hour, and a share card you can post.
 
+The deck follows your current Omarchy theme, with a slow colour aurora, a fine film grain,
+and a slight red/cyan edge on the hero numbers.
+
 ## Install
 
 ### From a release (no toolchain)
@@ -346,7 +349,7 @@ store_titles = false
 weekly_notice = true
 # Raw events are pruned after this many days; daily rollups are kept forever.
 retention_days = 90
-# Animate slide transitions. Off for reduced motion.
+# Animate slides and the ambient aurora. Off for reduced motion.
 animate = true
 ```
 
@@ -362,7 +365,7 @@ animate = true
 cargo test        # 128 tests: parsers, store, periods, summaries, archetypes, cards, TUI, track
 cargo fmt --all
 cargo clippy --workspace -- -D warnings
-scripts/package-release.sh 0.1.4   # builds the release tarball
+scripts/package-release.sh 0.2.0   # builds the release tarball
 ```
 
 Screenshots use a synthetic home so no real data leaks:
@@ -378,11 +381,11 @@ A manual QA script for every surface is in [docs/testing.md](docs/testing.md).
 
 1. Bump `version` in the root `Cargo.toml` under `[workspace.package]`.
 2. Push `main` first; CI runs the test suite on it.
-3. `git tag v0.1.4 && git push origin v0.1.4` — CI builds the tarball and attaches it to the
+3. `git tag v0.2.0 && git push origin v0.2.0` — CI builds the tarball and attaches it to the
    release with notes generated from commits.
 4. Upload `docs/social-preview.png` in the repository settings for link previews.
 
-Local dry run: `./scripts/package-release.sh 0.1.4`.
+Local dry run: `./scripts/package-release.sh 0.2.0`.
 
 ## Uninstall
 

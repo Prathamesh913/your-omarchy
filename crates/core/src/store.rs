@@ -234,7 +234,7 @@ pub struct Config {
     /// A desktop notification when the previous week's recap is ready.
     pub weekly_notice: bool,
     pub retention_days: u32,
-    /// Animate slide transitions. Off for reduced motion.
+    /// Animate slides and the ambient aurora. Off for reduced motion.
     pub animate: bool,
     /// Extra directories to scan for git repositories, on top of the defaults.
     pub project_dirs: Vec<String>,

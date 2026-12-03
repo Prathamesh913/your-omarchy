@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{Datelike, Duration as ChronoDuration};
@@ -22,6 +23,25 @@ const MONO: &str = "JetBrainsMono Nerd Font";
 const AUTOPLAY_SECONDS: f32 = 6.0;
 /// The ticker redraws the filling segment at this cadence.
 const TICK_MILLIS: u64 = 50;
+
+/// A tiny two-tone grain tile. It is embedded so the binary is self-contained;
+/// the first launch writes it into the same cache as the wrapped snapshot.
+const GRAIN: &[u8] = include_bytes!("../../../assets/grain.png");
+
+fn ensure_grain(paths: &Paths) -> PathBuf {
+    let path = paths.home.join(".cache/your-omarchy/grain.png");
+    if std::fs::metadata(&path)
+        .map(|meta| meta.len() as usize == GRAIN.len())
+        .unwrap_or(false)
+    {
+        return path;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&path, GRAIN);
+    path
+}
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct HoverState {
@@ -68,6 +88,7 @@ pub struct Deck {
     /// A held space bar pauses without losing the autoplay setting.
     space_held: bool,
     hover: HoverState,
+    grain: PathBuf,
     ticker: Option<Task<()>>,
     /// Bumped whenever the ticker is replaced, so the old loop stops itself.
     generation: u64,
@@ -86,6 +107,7 @@ impl Deck {
         cx: &mut Context<Self>,
     ) -> Self {
         let index = start.min(slides.len().saturating_sub(1));
+        let grain = ensure_grain(&paths);
         let mut deck = Self {
             slides,
             index,
@@ -104,6 +126,7 @@ impl Deck {
             progress: 0.0,
             space_held: false,
             hover: HoverState::default(),
+            grain,
             ticker: None,
             generation: 0,
         };
@@ -118,6 +141,7 @@ impl Deck {
         no_animate: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        let grain = ensure_grain(&paths);
         Self {
             slides: Vec::new(),
             index: 0,
@@ -136,6 +160,7 @@ impl Deck {
             progress: 0.0,
             space_held: false,
             hover: HoverState::default(),
+            grain,
             ticker: None,
             generation: 0,
         }
@@ -816,7 +841,7 @@ impl Render for Deck {
                     }
                 }),
             )
-            .child(backdrop(&palette, accent))
+            .child(backdrop(&palette, accent, !self.no_animate, &self.grain))
             .child(page);
 
         if overview {
@@ -928,37 +953,155 @@ impl Deck {
 
 /// The ambient wash behind the deck. Three translucent gradients over the
 /// palette's background keep the slides from sitting on a flat rectangle.
-fn backdrop(palette: &Palette, accent: Rgba) -> AnyElement {
+fn backdrop(palette: &Palette, accent: Rgba, animate: bool, grain: &Path) -> AnyElement {
     let wash = linear_gradient(
         118.,
         linear_color_stop(palette.surface_alpha(0.55), 0.0),
         linear_color_stop(transparent_black(), 0.92),
-    );
-    let glow = linear_gradient(
-        300.,
-        linear_color_stop(Rgba { a: 0.16, ..accent }, 0.0),
-        linear_color_stop(transparent_black(), 0.72),
-    );
-    let counter = linear_gradient(
-        26.,
-        linear_color_stop(palette.hue_alpha(3, 0.10), 0.0),
-        linear_color_stop(transparent_black(), 0.62),
     );
     let depth = linear_gradient(
         0.,
         linear_color_stop(transparent_black(), 0.0),
         linear_color_stop(palette.background_alpha(0.85), 1.0),
     );
+    let text_safe = linear_gradient(
+        90.,
+        linear_color_stop(palette.background_alpha(0.78), 0.0),
+        linear_color_stop(transparent_black(), 0.62),
+    );
+
+    let grain_layer = div().absolute().inset_0().opacity(0.5).child(
+        gpui::img(grain.to_path_buf())
+            .object_fit(gpui::ObjectFit::Fill)
+            .w_full()
+            .h_full(),
+    );
 
     div()
         .absolute()
         .inset_0()
         .overflow_hidden()
+        .bg(palette.background())
         .child(div().absolute().inset_0().bg(wash))
-        .child(div().absolute().inset_0().bg(glow))
-        .child(div().absolute().inset_0().bg(counter))
+        .child(blob(
+            "blob-accent",
+            1400.,
+            -260.,
+            -320.,
+            Rgba { a: 1.0, ..accent },
+            38,
+            60.,
+            34.,
+            animate,
+        ))
+        .child(blob(
+            "blob-cool",
+            1200.,
+            1080.,
+            250.,
+            palette.hue(3),
+            54,
+            -46.,
+            38.,
+            animate,
+        ))
+        .child(blob(
+            "blob-warm",
+            1000.,
+            300.,
+            620.,
+            palette.hue(4),
+            68,
+            52.,
+            -30.,
+            animate,
+        ))
+        .child(div().absolute().inset_0().bg(text_safe))
         .child(div().absolute().inset_0().bg(depth))
+        .child(grain_layer)
         .into_any_element()
+}
+
+/// GPUI has no radial gradient, so a blob is a stack of concentric filled
+/// circles with a low alpha each. Overlap turns the stack into a soft wash.
+#[allow(clippy::too_many_arguments)]
+fn blob(
+    id: &'static str,
+    size: f32,
+    left: f32,
+    top: f32,
+    color: Rgba,
+    seconds: u64,
+    drift_x: f32,
+    drift_y: f32,
+    animate: bool,
+) -> AnyElement {
+    let canvas = gpui::canvas(
+        |_bounds, _window, _cx| (),
+        move |bounds, _, window, _| {
+            let center = bounds.center();
+            let radius = f32::from(bounds.size.width).min(f32::from(bounds.size.height)) * 0.5;
+            let steps = 56;
+            for step in 0..steps {
+                let t = step as f32 / (steps - 1) as f32;
+                let r = radius * (1.0 - 0.92 * t);
+                let alpha = 0.0025 + 0.016 * t;
+                if let Some(path) = blob_path(center, r) {
+                    window.paint_path(path, Rgba { a: alpha, ..color });
+                }
+            }
+        },
+    )
+    .absolute()
+    .left(px(left))
+    .top(px(top))
+    .w(px(size))
+    .h(px(size));
+
+    if animate {
+        canvas
+            .with_animation(
+                id,
+                Animation::new(Duration::from_secs(seconds)).repeat(),
+                move |element, delta| {
+                    let phase = (delta * std::f32::consts::TAU).sin();
+                    element.ml(px(phase * drift_x)).mt(px(phase * drift_y))
+                },
+            )
+            .into_any_element()
+    } else {
+        canvas.into_any_element()
+    }
+}
+
+fn blob_path(center: gpui::Point<gpui::Pixels>, radius: f32) -> Option<gpui::Path<gpui::Pixels>> {
+    let cx = f32::from(center.x);
+    let cy = f32::from(center.y);
+    let k = radius * 0.5522848;
+    let mut builder = gpui::PathBuilder::default();
+    builder.move_to(gpui::point(px(cx + radius), px(cy)));
+    builder.cubic_bezier_to(
+        gpui::point(px(cx), px(cy + radius)),
+        gpui::point(px(cx + radius), px(cy + k)),
+        gpui::point(px(cx + k), px(cy + radius)),
+    );
+    builder.cubic_bezier_to(
+        gpui::point(px(cx - radius), px(cy)),
+        gpui::point(px(cx - k), px(cy + radius)),
+        gpui::point(px(cx - radius), px(cy + k)),
+    );
+    builder.cubic_bezier_to(
+        gpui::point(px(cx), px(cy - radius)),
+        gpui::point(px(cx - radius), px(cy - k)),
+        gpui::point(px(cx - k), px(cy - radius)),
+    );
+    builder.cubic_bezier_to(
+        gpui::point(px(cx + radius), px(cy)),
+        gpui::point(px(cx + k), px(cy - radius)),
+        gpui::point(px(cx + radius), px(cy - k)),
+    );
+    builder.close();
+    builder.build().ok()
 }
 
 /// One segment per slide. Past segments are full, the current fills as time
@@ -1596,7 +1739,7 @@ fn render_slide(
             days,
             year,
         } => column(px(18.))
-            .child(mono(&year.to_string(), 208.0, accent, 0.04))
+            .child(chroma_mono(&year.to_string(), 208.0, accent, palette, 1.6))
             .child(display(hostname, 68.0, palette.foreground()))
             .child(body(
                 &format!("{days} days of Omarchy. Time for the receipts."),
@@ -2464,7 +2607,7 @@ fn render_slide(
             }
             column(px(18.))
                 .child(mono("PERSONALITY READOUT", 12.0, soft, 0.08))
-                .child(display(title, 104.0, accent))
+                .child(chroma_display(title, 104.0, accent, palette, 1.3))
                 .child(body(tagline, 28.0, soft))
                 .child(div().pt(px(10.)).child(row(px(920.)).child(bullets)))
                 .child(
@@ -2711,10 +2854,12 @@ fn render_slide(
                 .items_end()
                 .justify_between()
                 .w(px(width.min(1040.)))
-                .child(div().flex_1().child(display(
+                .child(div().flex_1().child(chroma_display(
                     "That's a wrap.",
                     title_size,
                     palette.foreground(),
+                    palette,
+                    1.8,
                 )));
             if width >= 900.0 {
                 header = header.child(side);
@@ -2795,7 +2940,7 @@ pub(crate) fn row(width: gpui::Pixels) -> gpui::Div {
     div().w(width).pt(px(18.))
 }
 
-pub(crate) fn display(text: &str, size: f32, color: Rgba) -> AnyElement {
+fn display_layer(text: &str, size: f32, color: Rgba) -> AnyElement {
     div()
         .font_family(DISPLAY)
         .font_weight(gpui::FontWeight::BOLD)
@@ -2804,6 +2949,64 @@ pub(crate) fn display(text: &str, size: f32, color: Rgba) -> AnyElement {
         .text_color(color)
         .w_full()
         .child(mono_join(text))
+        .into_any_element()
+}
+
+pub(crate) fn display(text: &str, size: f32, color: Rgba) -> AnyElement {
+    display_layer(text, size, color)
+}
+
+/// A 1–2px red/cyan misregistration behind a hero title, the print-shop
+/// version of a shader edge.
+fn chroma_display(
+    text: &str,
+    size: f32,
+    color: Rgba,
+    palette: &Palette,
+    offset: f32,
+) -> AnyElement {
+    let red = div()
+        .absolute()
+        .left(px(-offset))
+        .top(px(-offset))
+        .w_full()
+        .opacity(0.55)
+        .child(display_layer(text, size, palette.hue_alpha(5, 0.55)))
+        .into_any_element();
+    let cyan = div()
+        .absolute()
+        .left(px(offset))
+        .top(px(offset))
+        .w_full()
+        .opacity(0.55)
+        .child(display_layer(text, size, palette.hue_alpha(3, 0.55)))
+        .into_any_element();
+    div()
+        .relative()
+        .child(red)
+        .child(cyan)
+        .child(display_layer(text, size, color))
+        .into_any_element()
+}
+
+fn chroma_mono(text: &str, size: f32, color: Rgba, palette: &Palette, offset: f32) -> AnyElement {
+    let red = div()
+        .absolute()
+        .left(px(-offset))
+        .top(px(-offset))
+        .child(mono(text, size, palette.hue_alpha(5, 0.5), 0.04))
+        .into_any_element();
+    let cyan = div()
+        .absolute()
+        .left(px(offset))
+        .top(px(offset))
+        .child(mono(text, size, palette.hue_alpha(3, 0.5), 0.04))
+        .into_any_element();
+    div()
+        .relative()
+        .child(red)
+        .child(cyan)
+        .child(mono(text, size, color, 0.04))
         .into_any_element()
 }
 

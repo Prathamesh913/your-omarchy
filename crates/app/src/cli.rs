@@ -301,7 +301,7 @@ Your Omarchy
   your-omarchy                     open the deck
   your-omarchy --version           print the version
   your-omarchy --windowed          open it in a window
-  your-omarchy --no-animate        disable slide transitions
+  your-omarchy --no-animate        disable slide and aurora motion
   your-omarchy --settings          open straight to settings & permissions
   your-omarchy --slide 7           jump to a slide
   your-omarchy recap week          this week's deck
