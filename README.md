@@ -7,19 +7,58 @@
 [![rust](https://img.shields.io/badge/built%20with-Rust-fgcead)](#development)
 [![platform](https://img.shields.io/badge/platform-Linux%20%C2%B7%20Hyprland-a3bfd1)](#requirements)
 
-![The week deck](docs/week.png)
+![The yearly deck](docs/cover.png)
 
-A week is short and comparative. A month adds packages and plugins. The year is the full
-**Wrapped**: the day you wiped the disk, the 795-package day, the plugins you wrote, the
-heatmap of every hour, and a share card you can post.
+**The short version:** [install it](#install), run `your-omarchy setup`, then press `→`.
 
-The deck follows your current Omarchy theme, with a slow colour aurora, a fine film grain,
-a slight red/cyan edge on the hero numbers, a generated contour sigil on the archetype, and
-a sticker wall of the year's apps on the finale.
+**Jump to:** [What it is](#what-it-is) · [What it looks like](#what-it-looks-like) ·
+[Install](#install) · [First run](#first-run) · [What it reads](#what-it-reads) · [CLI](#cli)
+
+## What it is
+
+Your Omarchy reads the traces your machine already keeps and turns them into a story deck:
+
+- **The year** — the day you wiped the disk, the biggest install day, the apps that took your
+  time, the plugins you wrote, the heatmap of your hours, and a share card you can post.
+- **The week and month** — shorter, comparative recaps built from the same durable store, so a
+  week in November still works in December.
+- **Your machine, not a template** — the deck follows your current Omarchy theme: a slow colour
+  aurora, film grain, chromatic hero numbers, a generated contour sigil for your archetype, and
+  a sticker wall of your top apps at the end.
+
+No account. No network calls. Nothing uploaded. The first launch shows you what it can see and
+asks what it may track going forward.
+
+## What it looks like
+
+The yearly deck is the full story. The week and month decks are shorter versions of the same idea.
+
+| | |
+| --- | --- |
+| **The year, one cell per day** | **Where the time went** |
+| ![The year heatmap](docs/heatmap.png) | ![Most used apps](docs/most-used.png) |
+| **The longest flow, with its app** | **The toolkit you actually built** |
+| ![Longest flow](docs/numbers.png) | ![Toolkit](docs/toolkit.png) |
+| **The clipboard, recent first** | **Your archetype** |
+| ![Clipboard](docs/clipboard.png) | ![Archetype](docs/archetype.png) |
+| **From wiped disk to here** | **The wrap** |
+| ![The year timeline](docs/timeline.png) | ![The finale](docs/finale.png) |
+
+A week deck and a month deck:
+
+| | |
+| --- | --- |
+| ![The week deck](docs/week.png) | ![The month deck](docs/month.png) |
+
+All screenshots use a synthetic demo home; none contain real personal data.
 
 ## Install
 
-### From a release (no toolchain)
+There are two ways in. Both install the same app, and both leave consent to you.
+
+### Manual install
+
+**From a release — no Rust toolchain:**
 
 Download the latest `your-omarchy-*-x86_64-linux.tar.gz` from
 [Releases](https://github.com/prathamesh913/your-omarchy/releases), then:
@@ -39,7 +78,7 @@ gh release download --repo prathamesh913/your-omarchy --pattern '*x86_64-linux.t
 Both binaries, the user units, the launcher entry and the icon land in `~/.local`. No Rust, no
 root, no AUR.
 
-### From source
+**From source — for developers:**
 
 ```sh
 git clone https://github.com/prathamesh913/your-omarchy
@@ -47,10 +86,24 @@ cd your-omarchy
 ./install.sh
 ```
 
-Needs `cargo` and the usual GPUI build dependencies (`libwayland-dev`, `libxkbcommon-dev`,
-`libvulkan-dev`, `libfontconfig1-dev`).
+Needs Rust plus the GPUI build dependencies. On Omarchy/Arch:
 
-### Set it up with your agent
+```sh
+sudo pacman -S --needed base-devel pkgconf clang wayland libxkbcommon \
+  libxkbcommon-x11 libx11 vulkan-headers vulkan-icd-loader libxcb fontconfig
+```
+
+On another distro, install the equivalent Wayland, xkbcommon, Vulkan and fontconfig packages.
+
+After either manual path, run:
+
+```sh
+your-omarchy setup
+```
+
+That is where you choose what it may read.
+
+### Or let your agent do it
 
 If you use Claude Code, Codex, Gemini CLI or any other agent with shell access, paste this
 block. It installs the binaries, verifies the machine, and stops before anything private is
@@ -101,22 +154,22 @@ It deliberately **does not start the tracker**. That happens in setup, after you
 
 Five steps:
 
-1. **What this is** — a source audit for this machine: Omarchy version, pacman log, repos, screen
-   time, plugins, days recorded.
+1. **What this is** — shows the Omarchy version, package log, repositories, screen time, plugins
+   and days recorded, so you know what the deck can see.
 2. **Consent** — focus tracking, window titles (**off** by default: titles leak URLs and file
    names), and a Monday reminder. Accepting starts `your-omarchy-track`; declining leaves it off.
-3. **Where's your code?** — shows every folder already scanned (`~/Projects`, `~/dev`, `~/.t3/projects`, …)
-   with its repository count, and lets you type extra roots (a second drive, a client folder,
-   a monorepo). They land in `project_dirs` in the config.
+3. **Where's your code?** — shows every folder already scanned (`~/Projects`, `~/dev`,
+   `~/.t3/projects`, …) with its repository count, and lets you type extra roots (a second drive,
+   a client folder, a monorepo). They land in `project_dirs` in the config.
 4. **History** — folds pacman, git, screen-time buckets and plugin dates into daily files, tagged
    as *backfilled*.
 5. **Ready** — opens whichever period has the most to say.
 
 `your-omarchy setup` runs it again. `esc` skips it and enables nothing.
 
-### Settings & permissions
+You can change any of these later: press **`s`** in a deck, or run `your-omarchy --settings`.
 
-Press **`s`** in any deck (or run `your-omarchy --settings`) to reopen the consent sheet:
+### Settings & permissions
 
 ![Settings and permissions](docs/settings.png)
 
@@ -132,10 +185,6 @@ It also has **Replay**: *Yearly Wrapped* rebuilds the full year, *Week 47* repla
 week that actually has data.
 
 ## The decks
-
-| | |
-| --- | --- |
-| ![Yearly](docs/cover.png) | ![Month](docs/month.png) |
 
 ```sh
 your-omarchy                          # yearly Wrapped, fullscreen
@@ -156,54 +205,6 @@ Hover a heatmap cell to see its date, hour, minutes active and that day's busies
 heatmap spans the whole install and leaves ghost cells where screen tracking did not exist yet;
 the slide says how many days have real data. Hover a dot on the year's timeline to expand its
 full date and detail.
-
-### More slides
-
-| | |
-| --- | --- |
-| **The year, one cell per day** | **Where the time went** |
-| ![The year heatmap](docs/heatmap.png) | ![Most used apps](docs/most-used.png) |
-| **The longest flow, with its app** | **The toolkit you actually built** |
-| ![Longest flow](docs/numbers.png) | ![Toolkit](docs/toolkit.png) |
-| **The clipboard, recent first** | **Your archetype** |
-| ![Clipboard](docs/clipboard.png) | ![Archetype](docs/archetype.png) |
-| **From wiped disk to here** | **The wrap** |
-| ![The year timeline](docs/timeline.png) | ![The finale](docs/finale.png) |
-
-All screenshots use the synthetic demo home; none contain real personal data.
-
-### SSH, headless and plain terminals
-
-```sh
-your-omarchy tui                   # the yearly deck as an ANSI presentation
-your-omarchy tui week              # the current week
-your-omarchy recap week --cli      # the same thing for any period
-```
-
-`h`/`←` and `l`/`→` move, `space` pauses autoplay, `p` toggles it, `q` quits. Piped output falls
-back to plain text with no escape codes.
-
-### Plugin slides
-
-Installed Omarchy plugins can add their own cards to the yearly deck. Drop a `wrapped.json` beside
-the plugin's `manifest.json`, or ship an executable `wrapped-provider` that prints the same JSON:
-
-```json
-{
-  "title": "Netintel",
-  "slides": [
-    {
-      "kicker": "NETINTEL",
-      "headline": "34 networks probed",
-      "caption": "Every one of them from this machine.",
-      "rows": [{ "label": "Busiest band", "value": "5GHz" }]
-    }
-  ]
-}
-```
-
-The provider wins when both exist, receives `YOUR_OMARCHY_PLUGIN=<folder id>`, and is only run from
-`~/.config/omarchy/plugins/`. Malformed JSON and failing scripts are skipped.
 
 ### Share cards
 
@@ -256,6 +257,39 @@ Weekly and monthly decks use the same nine, but only the signals they can actual
 that period (focus, screen time, commits, installs, agents). They never claim to know your
 keybind count or package count from a week they did not observe.
 
+### SSH, headless and plain terminals
+
+```sh
+your-omarchy tui                   # the yearly deck as an ANSI presentation
+your-omarchy tui week              # the current week
+your-omarchy recap week --cli      # the same thing for any period
+```
+
+`h`/`←` and `l`/`→` move, `space` pauses autoplay, `p` toggles it, `q` quits. Piped output falls
+back to plain text with no escape codes.
+
+### Plugin slides
+
+Installed Omarchy plugins can add their own cards to the yearly deck. Drop a `wrapped.json` beside
+the plugin's `manifest.json`, or ship an executable `wrapped-provider` that prints the same JSON:
+
+```json
+{
+  "title": "Netintel",
+  "slides": [
+    {
+      "kicker": "NETINTEL",
+      "headline": "34 networks probed",
+      "caption": "Every one of them from this machine.",
+      "rows": [{ "label": "Busiest band", "value": "5GHz" }]
+    }
+  ]
+}
+```
+
+The provider wins when both exist, receives `YOUR_OMARCHY_PLUGIN=<folder id>`, and is only run from
+`~/.config/omarchy/plugins/`. Malformed JSON and failing scripts are skipped.
+
 ## What it reads
 
 Everything is local. No network calls, nothing uploaded, no account.
@@ -264,19 +298,19 @@ Everything is local. No network calls, nothing uploaded, no account.
 | --- | --- |
 | Install date, first app, packages, upgrades, biggest install day | `/var/log/pacman.log` |
 | Oldest plugin, plugins you wrote | `~/.config/omarchy/plugins/*/manifest.json` |
-| Screen-time heatmap | `~/.local/state/screentime.json` (omasot plugin) |
+| Screen-time heatmap and totals | `~/.local/state/screentime.json` plus your Omarchy daily store |
 | Focus time per app | `your-omarchy-track` → `~/.local/state/your-omarchy/` |
 | Commits, projects, churn | `~/Projects/*/.git`, authored commits only, worktrees deduplicated |
 | Terminal habits | `~/.bash_history`, `~/.zsh_history`, `~/.local/share/fish/fish_history` |
 | Keybinds, theme, toolkit | `~/.config/hypr/`, `~/.config/omarchy/`, `lazy-lock.json`, `fc-list` |
-| Clipboard history and copy counts | `~/.local/state/omarchy/clipboard-history.json` (Omarchy keeps the latest 500; the tracker counts new entries) |
+| Clipboard history and copy counts | `~/.local/state/omarchy/clipboard-history.json` (latest 500; the tracker counts new entries) |
 | AI co-pilots | `~/.local/state/omarchy/agents/usage/*.json` |
 | Music | MPRIS players on the session bus, identity included |
 
 A full audit, including which numbers are lower bounds, is in
 [docs/data-sources.md](docs/data-sources.md).
 
-## How it works
+## Under the hood
 
 A yearly recap is easy: read the files that still exist. A weekly recap next month is not,
 because screen time and agent usage only keep ~30 days. So Your Omarchy keeps its own store:
@@ -391,13 +425,19 @@ Local dry run: `./scripts/package-release.sh 0.3.1`.
 ## Uninstall
 
 ```sh
+systemctl --user disable --now your-omarchy-track your-omarchy-weekly.timer
 rm -f ~/.local/bin/your-omarchy ~/.local/bin/your-omarchy-track
 rm -f ~/.config/systemd/user/your-omarchy-*.service ~/.config/systemd/user/your-omarchy-weekly.timer
 rm -f ~/.local/share/applications/your-omarchy.desktop
-rm -rf ~/.local/state/your-omarchy ~/.config/your-omarchy
-systemctl --user disable --now your-omarchy-track your-omarchy-weekly.timer
+rm -f ~/.local/share/icons/hicolor/scalable/apps/your-omarchy.svg
+rm -f ~/.local/share/icons/hicolor/*/apps/your-omarchy.png
+rm -f ~/.config/omarchy/hooks/theme-set.d/20-your-omarchy-icon
+rm -rf ~/.local/state/your-omarchy ~/.config/your-omarchy ~/.cache/your-omarchy
 systemctl --user daemon-reload
 ```
+
+This removes the store as well. Daily rollups are the only copy of older months, so export any
+card you want to keep first.
 
 ## License
 

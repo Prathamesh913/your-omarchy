@@ -78,7 +78,7 @@ libraries. On Omarchy/Arch:
 
 ```sh
 sudo pacman -S --needed base-devel pkgconf clang wayland libxkbcommon \
-  vulkan-headers vulkan-icd-loader libxcb fontconfig
+  libxkbcommon-x11 libx11 vulkan-headers vulkan-icd-loader libxcb fontconfig
 ```
 
 Optional, for the extras:
