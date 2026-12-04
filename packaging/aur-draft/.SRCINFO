@@ -1,6 +1,6 @@
 pkgbase = your-omarchy-git
 	pkgdesc = Weekly, monthly and yearly recaps for an Omarchy install
-	pkgver = 0.1.0
+	pkgver = 0.4.1
 	pkgrel = 1
 	url = https://github.com/prathamesh913/your-omarchy
 	arch = x86_64

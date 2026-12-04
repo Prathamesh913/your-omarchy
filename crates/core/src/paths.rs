@@ -183,6 +183,8 @@ impl Paths {
         self.home.join(".config/omarchy/themes")
     }
 
+    /// The pre-`your-omarchy` state directory. Only read once, to migrate the
+    /// old flat focus log into the current store.
     pub fn state_dir(&self) -> PathBuf {
         self.home.join(".local/state/omarchy-wrapped")
     }
@@ -196,6 +198,7 @@ impl Paths {
         self.home.join(".config/your-omarchy/config.toml")
     }
 
+    /// The legacy flat event log, migrated into `events.jsonl` on first run.
     pub fn focus_log(&self) -> PathBuf {
         self.state_dir().join("focus.jsonl")
     }

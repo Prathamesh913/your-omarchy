@@ -1149,7 +1149,7 @@ fn git_name() -> Option<String> {
     source_name(name.trim())
 }
 
-/// A git/GECOS name can itself be a handle (`Prathamesh913`); apply the same
+/// A git/GECOS name can itself be a handle (`jordan913`); apply the same
 /// conservative suffix rule before title-casing it.
 fn source_name(raw: &str) -> Option<String> {
     let raw = raw.trim();
@@ -1169,7 +1169,7 @@ fn username_name(user: &str) -> Option<String> {
     non_empty(&title_case(&spaced))
 }
 
-/// `prathamesh913` is a username with a disambiguator; `dan2` and `user42` are
+/// `jordan913` is a username with a disambiguator; `dan2` and `user42` are
 /// names or handles that happen to end in digits. Only strip a long numeric
 /// suffix from a reasonably long stem.
 fn strip_username_suffix(user: &str) -> &str {
@@ -1748,13 +1748,13 @@ mod tests {
 
     #[test]
     fn names_are_titled_per_word_and_keep_short_numeric_suffixes() {
-        assert_eq!(name_from("prathamesh913"), "Prathamesh");
+        assert_eq!(name_from("jordan913"), "Jordan");
         assert_eq!(name_from("dan2"), "Dan2");
         assert_eq!(name_from("user42"), "User42");
         assert_eq!(name_from("mary jane"), "Mary Jane");
         assert_eq!(name_from("o'connor"), "O'Connor");
         assert_eq!(name_from(""), "this machine");
-        assert_eq!(source_name("Prathamesh913").as_deref(), Some("Prathamesh"));
+        assert_eq!(source_name("Jordan913").as_deref(), Some("Jordan"));
     }
 
     #[test]

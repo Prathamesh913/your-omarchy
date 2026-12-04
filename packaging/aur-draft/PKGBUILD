@@ -1,6 +1,6 @@
 # Maintainer: Prathamesh <prathamesh913@users.noreply.github.com>
 pkgname=your-omarchy-git
-pkgver=0.1.0
+pkgver=0.4.1
 pkgrel=1
 pkgdesc="Weekly, monthly and yearly recaps for an Omarchy install"
 arch=('x86_64')

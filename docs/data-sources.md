@@ -1,302 +1,249 @@
-# Data sources audit
+# Data sources
 
-What actually exists on this machine (Omarchy 4.5.0-3, Hyprland 0.56.2) that a Wrapped app can mine.
-Audited 2026-11-22.
+What Your Omarchy reads, what each source can actually prove, and where a number is a lower
+bound. Everything here is local: the app opens files and asks local services, and makes no
+network calls.
 
-## History / origin
+Verified against Omarchy 4.5 and Hyprland 0.56. File names below are Omarchy's, not ours; if a
+future Omarchy version moves one, `your-omarchy doctor` is the place to notice.
 
-| Fact | Source |
+## At a glance
+
+| Data | Source |
 | --- | --- |
-| Base install time | `/var/log/pacman.log` first `[PACMAN]` line → 2026-07-30 23:33 UTC |
-| First Omarchy login | first user-run `pacman` command → 2026-07-31 05:04 IST |
-| Package installs / upgrades | `[ALPM] installed` = 1558, `upgraded` = 1807 |
-| First app installed by hand | first `pacman -U` from `yay` → `zen-browser-bin`, 2026-07-30 23:43 IST |
-| First boot of session | `journalctl --list-boots` (log retention is short — currently back to 2026-10-10) |
-| Current version | `omarchy version` → 4.5.0-3 |
+| Install date, first app, packages, upgrades, biggest install day | `/var/log/pacman.log` and rotated logs |
+| Plugins, plugin age, plugins you wrote | `~/.config/omarchy/plugins/*/manifest.json` |
+| Screen-time heatmap and totals | `~/.local/state/screentime.json` plus our daily store |
+| Focus time per app, workspaces, longest flow | `your-omarchy-track` → `~/.local/state/your-omarchy/` |
+| Commits, projects, churn, languages | git repositories under the configured roots |
+| Terminal habits | bash, zsh, fish and nushell history files |
+| Keybinds, theme, toolkit | `~/.config/hypr/`, `~/.config/omarchy/`, `lazy-lock.json`, `fc-list` |
+| Clipboard counts | `~/.local/state/omarchy/clipboard-history.json` (latest 500) |
+| AI co-pilots | `~/.local/state/omarchy/agents/usage/*.json` |
+| Music | MPRIS players on the session bus |
+| Games | `~/.local/state/omarchy/settings/gamedock.json`, Heroic state |
 
-Caveat: the live ISO logged the base install in UTC, then the clock switched to IST after install.
-Convert that timestamp to local time and you get a fake 05:03 install, so keep the recorded offset.
+## History — pacman
 
-## Plugins — `~/.config/omarchy/plugins/<id>/`
+`/var/log/pacman.log` is the longest-lived trustworthy timeline on an Arch install.
 
-Each plugin has `manifest.json` (`id`, `name`, `version`, `author`, `description`, `license`).
+- The first `[PACMAN]` line is the base install; the first user-run `pacman` command is the first
+  Omarchy login.
+- `[ALPM] installed` and `[ALPM] upgraded` lines are grouped by date for install and upgrade
+  counts. The day with the most `installed` lines is the biggest install day.
+- The first `pacman -U` from `yay` is usually the first app the user chose rather than the
+  installer.
+- Rotated logs (`pacman.log.2`, `.3`, …) are read oldest first, so log rotation does not reset the
+  install date.
 
-- Dir `created` time ≈ install date, `git log --reverse` gives the authored date for git-cloned plugins.
-- Oldest still installed: `omaconnect` (2026-08-15 15:56), then `omasot` (19:26), `gamedock` (19:55).
-  Birth times cluster on 2026-08-15 because the Omarchy 4 ("quattro") upgrade that day re-created
-  several plugin directories, so this is "oldest still here", not "first ever installed".
-- Authored here (`io.github.prathamesh913.*`): gamedock (2026-08-15), netintel (2026-08-21),
-  paper-mode (2026-08-28), app-updates (2026-09-23).
-- 11 plugins installed total. `omarchy-plugin-list` / `omarchy-plugin-catalog` exist for the
-  marketplace side.
+The live ISO may log the base install in UTC and switch to local time afterwards. The app keeps
+the recorded offset instead of re-interpreting the timestamp, because converting it can produce a
+fake install time an hour or more away from the real one.
 
 ## Screen time — `~/.local/state/screentime.json`
 
-Written by the `omasot` (Screen Time) plugin. Shape:
+Written by Omarchy's Screen Time plugin. The shape is date → hour → minutes of screen-on time:
 
 ```json
-{ "2026-10-23": { "08": 3, "20": 29, "21": 16, "22": 16, "23": 21 }, ... }
+{ "2026-10-23": { "08": 3, "20": 29, "21": 16, "22": 16, "23": 21 } }
 ```
 
-Date → hour → minutes of screen-on time. Retention is ~30 days (currently 2026-10-23 → 2026-11-22,
-3,961 minutes ≈ 66 h). No per-app breakdown.
+Retention is roughly 30 days and there is no per-app breakdown. The yearly deck merges the live
+file with the `screen` buckets in `daily/*.json`, so older dates survive after the plugin rotates
+them out.
 
-The yearly deck merges the live file with the `screen` buckets in `daily/*.json` so older dates
-survive after `omasot` rotates them out. Where neither source has a day, the heatmap draws a ghost
-cell and the slide reports `39 of 125 days measured` instead of inventing a value. That is why the
-year grid can cover the whole install while the coloured cells start later.
+Where neither source has a day, the heatmap draws a ghost cell and the slide reports
+`N of M days measured` instead of inventing a value. That is why the year grid can cover the whole
+install while the coloured cells start later.
 
-## AI agent usage — `~/.local/state/omarchy/agents/usage/*.json`
+## Focus and app usage
 
-One JSON per agent (claude, opencode, codex, deepseek, copilot, cursor, grok, …) with
-`activeDates`, `activeDays`, `messageCount` per day, token/model usage, limits.
+Omarchy's own files do not contain per-app focused-window time. Your Omarchy measures it:
 
-## Claude Code / OpenCode local stores
+- `your-omarchy-track` listens to Hyprland's `.socket2.sock`. Focus changes and workspace changes
+  arrive as events, so intervals are exact to the second rather than sampled.
+- Idle and lock come from `loginctl` (`IdleHint`, `LockedHint`). A locked or idle machine does not
+  earn focus time.
+- Window titles are **off by default** (`store_titles = false`). Titles can contain URLs, file
+  names and message previews; only the window class is stored unless the user opts in.
+- Workspace events split the open interval, so workspace dwell and the dominant app on each desk
+  are measured rather than guessed.
+- The tracker and the app itself are filtered out, so opening Your Omarchy cannot make it win
+  "most used app".
 
-- `~/.local/state/opencode`, `~/.local/state/claude` style app state dirs
-- `~/.bash_history` (65 KB): 296 `clear`, 262 `echo`, 193 `git`, 117 `sudo`, 105 `opencode`, 55 `npm`
-- The collector also reads `~/.zsh_history` (stripping `: <epoch>:<duration>;` prefixes) and
-  `~/.local/share/fish/fish_history` (`- cmd:` records) whenever they exist.
-- No atuin, zsh history or fish history on this box.
-
-## Desktop config / customization
-
-- `~/.config/hypr/bindings.lua` (+ backups with epoch timestamps) — 40 binds
-- `~/.local/state/omarchy/current/theme.name` → active theme; `themes/` → aether, ethereal,
-  wallhaven-arcane-1, wallhaven-arcane-jinx
-- `~/.config/omarchy/shell.toml`, `shell.json` + `shell.json.bak.<epoch>` — bar settings churn
-- `~/.config/omarchy/hooks/` — theme-set, post-boot, post-update hooks
-
-## App usage
-
-- `~/.local/share/recently-used.xbel` — last-opened documents/files with timestamps
-- `~/.local/share/applications/*.desktop` — 114 installed desktop apps
-- `~/.local/state/<app>/` dirs — evidence an app has run (netintel, gamedock, projectdock,
-  tensaku, flea, hokum, browse, herdr, fastpotify, voxtype, …)
-- **No per-app focused-window time exists in Omarchy's own files.** `omarchy-wrapped-track` now
-  samples `hyprctl -j activewindow` every 5 s into `~/.local/state/omarchy-wrapped/focus.jsonl`
-  (interval records, checkpointed every 60 s), so the "most used apps" slide is measured from
-  the day tracking started. Retroactive per-app numbers are not recoverable.
+Per-app history cannot be recovered retroactively. Before tracking was enabled, the deck can show
+install, commit and screen-time history, but not which app held focus.
 
 ## Clipboard
 
-- `~/.local/state/omarchy/clipboard-history.json` + `clipboard-images/` — most-copied types,
-  capturedAt is only `"Sunday 18:24"` (no year), so counts only.
+Omarchy keeps `~/.local/state/omarchy/clipboard-history.json` (plus `clipboard-images/`) and caps
+it at 500 entries. Its `capturedAt` field is a weekday and time with no year, so it cannot answer
+"how many things did I copy this year".
 
-## Gaming
+- The tracker polls the file every 10 seconds, but only reads it when the modification time
+  changes. It hashes each entry and adds the number of newly seen entries to the day's
+  `clipboard_copies`. Text and images are not copied into our store.
+- The yearly slide reads the newest entries live from Omarchy's file to show a screenshot, URL or
+  text preview, newest first. Those previews are not written into the daily rollups.
+- If Omarchy's file is absent, `cliphist list` is used as a fallback.
 
-- `~/.local/state/omarchy/settings/gamedock.json` — favorites
-- `~/.local/state/Heroic` — Heroic launcher state
+## AI agents
 
-## Notes / caveats
+`~/.local/state/omarchy/agents/usage/*.json` has one record per agent, with active dates, active
+days, message and session counts, and token/model usage.
 
-- pacman.log is the only long-lived, trustworthy timeline. Everything else is partial.
-- `screentime.json` and agent usage JSONs are 30-day rolling → "this year" slides should say
-  "tracked since", not "all year".
-- journalctl retention is ~6 weeks, so boot counts are a lower bound.
+The app reads the usage record only: it does not read prompts, responses or transcripts. Tokens
+are summed across models; an agent with no usage and no prompts is ignored.
 
-## Added since the first pass
+## Music
 
-| Slide | Source | Numbers found |
-| --- | --- | --- |
-| The 795-package day | `[ALPM] installed` lines grouped by date | Jul 31 = 795, Jul 30 = 273, Aug 8 = 93, Aug 28 = 84 |
-| Commits you shipped | `git -C <repo> log --author=$(git config --global user.name)` per repo under `~/Projects` | 25 repos, ~700 authored commits; cine-print-gallery 113. Unfiltered counts are useless here: `ladybird` alone has 82,874 commits. |
-| Languages | extension scan, depth ≤ 4, skipping `.git`, `node_modules`, `target`, `dist`, `build`, `vendor`, `.venv` | `.ts` 1333, `.rs` 656, `.tsx` 626, `.py` 570 |
-| Keyboard | `~/.config/hypr/bindings.conf` | 33 binds; SUPER 29, SHIFT 25, ALT 9, CTRL 1; all 33 are `exec` |
-| Toolkit | `~/.local/bin`, `~/.config/nvim/lazy-lock.json`, `systemctl --user list-unit-files --state=enabled`, `fc-list` | 19 scripts, 50 Neovim plugins, 18 user services, 2,365 fonts |
-| Clipboard | `~/.local/state/omarchy/clipboard-history.json` (last 500) | 457 text / 43 images; top hosts: a Vercel blob bucket 71, `x.com` 43, `cineprint.click` 24, `pbs.twimg.com` 24, `github.com` 18 |
-| App icons | `Icon=` and `StartupWMClass=` in `.desktop` files, resolved through hicolor/Yaru/Papirus at 256→48 px | PNG only; SVG would need a GPUI asset source |
+MPRIS players on the session bus expose playback state, artist, title and player identity. The
+app counts playback seconds and keeps the player identity, so a slide can say "via Spotify"
+instead of implying the music came from nowhere. The soundtrack slide needs at least 10 minutes of
+playback; a brief preview does not earn a card.
 
-Two parser traps worth remembering:
+Music metadata is stored locally in the daily rollup (`media_seconds`, `media_players`,
+`media_artists`, `media_titles`). It is not uploaded anywhere.
 
-- `bind` ends with `d`, so a naive "ends with d means a description field" check shifts every
-  plain bind by one field. `bindd`, `bindeld`, `bindrd` are the described forms.
-- Python's `datetime.isoformat()` on a naive datetime emits no offset, which silently fails
-  `chrono`'s RFC 3339 parse and makes every focus interval disappear.
+## Commits and projects
 
-## The store (Your Omarchy)
+The collector scans built-in roots such as `~/Projects`, `~/dev` and `~/.t3/projects`, plus any
+`project_dirs` added in setup or settings.
 
-`~/.local/state/your-omarchy/` is now the durable layer. Sources rotate; daily files do not.
+- Only commits authored by the local git identity count. Unfiltered repository history would
+  credit every upstream contributor, not the user.
+- Worktrees share one `--git-common-dir` and therefore one history. Repositories are deduplicated
+  by that common directory, so five checkouts do not multiply commits and churn by five. Every
+  checkout still counts toward the project's `checkouts`.
+- Projects are grouped by `origin` URL first, then by the longest repository name that prefixes
+  the others, then by the longest shared hyphenated prefix.
+- Languages come from an extension scan at depth ≤ 4, skipping `.git`, `node_modules`, `target`,
+  `dist`, `build`, `vendor` and `.venv`.
+
+Commits are a lower bound: a repository outside every configured root is invisible, and a commit
+made under a different git identity is not counted.
+
+## Terminal history
+
+Bash, zsh, fish and nushell history files are parsed for command volume and the most-used
+commands. Each shell has its own dialect — zsh's `: <epoch>:<duration>;` prefix and fish's
+`- cmd:` records are handled — and the files are read in place.
+
+Only derived counts reach the deck. Command lines are not copied into the daily store.
+
+## Desktop config and toolkit
+
+- Keybindings are counted from `~/.config/hypr/bindings.conf`, the files it sources, or a shallow
+  scan of `~/.config/hypr` when that file is missing. Modifier breakdown and `exec` actions come
+  from the same parse.
+- The active theme comes from `~/.local/state/omarchy/current/theme.name`; installed themes are
+  read from `~/.config/omarchy/themes`.
+- Config churn is estimated from timestamped backups beside `~/.config/omarchy` and
+  `~/.config/hypr`.
+- The toolkit slide looks at `~/.local/bin`, Neovim's `lazy-lock.json`, enabled user services and
+  installed fonts.
+
+## Plugins
+
+Each plugin has `~/.config/omarchy/plugins/<id>/manifest.json` with `id`, `name`, `version`,
+`author`, `description` and `license`.
+
+- Directory creation time is a good approximation of install date; a git-cloned plugin's first
+  commit is used when available.
+- "Oldest plugin" means oldest still installed, not first ever installed. A major Omarchy upgrade
+  can recreate directories and make the whole set look younger.
+- A plugin counts as the user's work only when its manifest identity matches the local git/account
+  identity, or when a symlink's canonical target lives inside `$HOME` (a real `omarchy dev link`).
+  A vendor plugin symlinked from `/opt` or `/usr/share` is not credited to the user.
+
+Installed plugins can also contribute slides through `wrapped.json` or an executable
+`wrapped-provider`; see the README. Those providers run only from the plugin directory and receive
+`YOUR_OMARCHY_PLUGIN=<folder id>`.
+
+## Games and app names
+
+`gamedock.json` and Heroic state identify games and favourites. Window classes are not names:
+`com.t3tools.T3Code` and `org.omarchy.terminal` are reverse-DNS or toolkit-mangled strings. The app
+resolves a class through `StartupWMClass`, the `.desktop` stem, the `Exec` basename and `Name=`, in
+that order, and only then splits the class into words.
+
+Icons come from the same lookup. The icon resolver walks hicolor and other theme directories,
+prefers `scalable/apps/<name>.svg`, then the largest `NxN/apps/<name>.png`, and also checks
+absolute `Icon=` paths, `/usr/share/pixmaps` and `~/.icons`.
+
+## The durable store
+
+Sources rotate; the daily store does not. It lives in `~/.local/state/your-omarchy/`:
 
 ```
-meta.json               schema 1
-events.jsonl            focus + workspace intervals, 90-day retention
+meta.json               schema and creation date
+events.jsonl            raw focus + workspace intervals, 90-day retention
 daily/YYYY-MM-DD.json   per-day rollup, kept forever
 ```
 
-Each rollup: `focus` (class → seconds), `workspaces`, `screen` (24 hourly minutes), `installs`,
-`upgrades`, `commits`, `plugins`, `clipboard_items`, `clipboard_images`, `agents` (id → tokens),
-and `sources` (`measured` / `backfilled` per field).
+Each daily rollup can carry:
 
-### Backfill results on this machine
+| Field | Meaning |
+| --- | --- |
+| `focus` | window class → focused seconds |
+| `workspaces`, `workspace_focus` | workspace dwell, and the dominant app per workspace |
+| `screen` | 24 hourly screen-on minutes |
+| `installs`, `upgrades`, `commits` | daily counts from pacman and git |
+| `plugins` | plugin ids seen that day |
+| `clipboard_copies`, `clipboard_items`, `clipboard_images` | measured copies, and the snapshot size |
+| `agents` | agent id → tokens |
+| `media_seconds`, `media_players`, `media_artists`, `media_titles` | playback totals and identity |
+| `longest_flow_seconds`, `longest_flow_app`, `longest_flow_start` | the day's longest unbroken focus session |
+| `sources` | `measured` or `backfilled`, per field |
 
-`your-omarchy backfill` wrote 79 days (2026-07-30 → 2026-11-21) from:
+Raw events are pruned after `retention_days` (default 90) because they are the expensive file.
+Daily rollups are never pruned, so a December recap can still describe January.
 
-- commits 58 days — `git log --format=%cs --author=<git user.name>` across 25 repos
-- installs 32 days — `[ALPM] installed` grouped by log date
-- plugins 9 days — plugin directory birth times
-- screen 29 days — `screentime.json` buckets
+## Measured, backfilled and lower bounds
 
-Measured focus always wins over backfill: `Day::fill_from` only fills empty fields.
+Every field records how it got there. Backfill only fills empty fields, so re-running
+`your-omarchy backfill` is safe and measured data always wins.
 
-### Tracking changes
+| Number | How it is known | Honest reading |
+| --- | --- | --- |
+| Install date, package counts | pacman log | exact for as far back as the logs reach |
+| Screen time | Omarchy plugin + our store | measured only where a source exists; older days are ghosts |
+| Focus per app | Hyprland events | measured from the day tracking started; not retroactive |
+| Longest flow | tracker, kept per day | measured; older measured days may fall back to raw events |
+| Commits | git, authored only | lower bound: only configured roots and one identity |
+| Clipboard copies | hash diff while running | lower bound: only copies observed while the tracker ran |
+| Clipboard history | Omarchy's 500-entry file | a window, not a total |
+| AI tokens | usage JSON | lower bound: only agents that write a usage file |
+| Music | MPRIS | measured only while a player reports playback |
+| Plugin age | directory time or git | approximate; "oldest still installed" |
 
-- The tracker now reads Hyprland's `.socket2.sock` instead of polling `hyprctl` every 5 seconds.
-  Intervals are exact, and workspace time comes for free.
-- Idle and lock come from `loginctl` (`IdleHint`, `LockedHint`) checked every 5 seconds.
-- Window titles are **off by default** (`store_titles = false`): titles leak URLs and file names.
-  Only the window class is stored.
-- `~/.local/state/omarchy-wrapped/focus.jsonl` is migrated into `events.jsonl` on first run and
-  renamed to `.migrated`.
+## Privacy boundaries
 
-## Period engine (Phase 2)
+- No account, no telemetry, no network calls, nothing uploaded.
+- Window titles are off by default and only stored when explicitly enabled.
+- Clipboard content is hashed for counting; it is not copied into the store.
+- Agent prompts and responses are not read; only the usage record is.
+- The store and config are plain files under `~/.local/state/your-omarchy` and
+  `~/.config/your-omarchy`. Deleting them removes the app's own data; uninstalling is documented in
+  the README.
+- Plugin providers are local executables and are only run from
+  `~/.config/omarchy/plugins/`.
 
-`Period` (week/month/year) plus `PeriodSummary`, both in `crates/core`.
+## Known limits
 
-- Weeks start Monday, ISO-numbered: 2026-11-22 belongs to W47 (Nov 16–22).
-- `PeriodSummary::load(store, period)` reads only that period's daily files and aggregates focus,
-  workspaces, screen-by-hour, installs, upgrades, commits, plugins and agent tokens.
-- `delta()` returns `None` when either side is zero. The deck also skips the comparison unless the
-  previous period has at least 60 seconds of focus, so "first tracked week" never renders as a
-  fake percentage.
-- Weekly decks transpose the heatmap (days as rows, hours across) because 7 columns of 24 rows
-  reads as a sliver. Monthly and yearly keep 24 rows.
-- The yearly deck still uses the all-time collectors (`Wrapped`); week and month are store-only,
-  which is why those two load in milliseconds and do not scan `~/Projects`.
+- `pacman.log` rotation and journal retention bound how far back install and boot history can go.
+- `screentime.json` and agent usage files are rolling windows; the yearly deck says "tracked since"
+  rather than claiming a full year.
+- Clipboard history is capped at 500 entries.
+- Per-app focus cannot be reconstructed before tracking was enabled.
+- A repository outside the configured roots, or a commit under another identity, is not counted.
+- `rsvg-convert`, `wl-copy` and `notify-send` are optional; without them the app degrades to SVG
+  cards, an on-screen save path, or an in-app reminder.
 
-## Load-time cache (Phase 5)
+## Parser notes for contributors
 
-`Wrapped::load` stores a JSON copy of itself in `~/.cache/your-omarchy/wrapped.json` alongside a
-hash of every input file's mtime and size. A second launch that finds no changed inputs returns
-in milliseconds instead of re-scanning 27 git repositories. The cache is invalidated automatically
-when any file changes; deleting `~/.cache/your-omarchy` forces a rebuild.
-
-## Onboarding and trust (Phase 3)
-
-- `~/.local/state/your-omarchy/meta.json` now carries `onboarded`. Missing or false launches
-  setup; `your-omarchy setup` forces it; `esc` marks it done and closes.
-- Setup writes `~/.config/your-omarchy/config.toml` from the consent toggles and, only when
-  tracking is accepted, runs `systemctl --user enable --now your-omarchy-track`. Declining runs
-  `disable --now`. `install.sh` deliberately no longer enables the service, so consent comes first.
-- The history step calls the same `backfill::run` as the CLI and reports "nothing new" honestly.
-- Period decks carry a footer badge built by `slides::period_badge`: `"N of M days measured"`,
-  computed from `Day.sources`. Yearly decks have no badge because they read live files rather
-  than the store.
-- Ready opens `slides::best_period`: this week when it has ≥60s of focus or ≥3 days of data,
-  otherwise the current month.
-
-### Layout bug worth remembering
-
-GPUI text with `w_full()` plus `max_w()` measured one width and rendered at another, so a
-three-line paragraph reported two lines of height and the button below it overlapped the text.
-Removing `max_w` from `body()` and letting the parent constrain width fixed it; `display()` got
-`w_full()` for the same reason.
-
-## Period cards and reminder (Phase 4–5)
-
-- `export::write_period` renders the same 1080×1350 card from a `PeriodSummary`: period label,
-  focused/screen time, commits, packages, new plugins, and a `"N of M days measured"` footer.
-  `--export` inside `recap week|month` picks it automatically.
-- `your-omarchy notify` looks at the *previous* complete week, and stays silent unless it has
-  days or any focus/commits/installs. Message shape: `W46 · 12h focused · 8 commits`.
-  `notify-send` on this machine is currently broken (undefined symbol), and the command degrades
-  to printing the message instead of failing.
-- `packaging/your-omarchy-weekly.{service,timer}` run Monday 09:00 with `Persistent=true`.
-  Onboarding enables/disables the timer from the third consent toggle (`weekly_notice`).
-- `packaging/aur/PKGBUILD` builds `your-omarchy-git`; `.SRCINFO` is generated, not hand-written.
-- Focus under a minute now renders as `<1m` (or `—` at zero) instead of a dishonest `0m`.
-
-## Data corrections (post-launch feedback)
-
-### App names
-
-Window classes are not names. `com.t3tools.T3Code`, `org.omarchy.terminal` and
-`com-abdownloadmanager-desktop-AppKt` are reverse-DNS or toolkit-mangled strings. `icons::lookup`
-now matches a class against `StartupWMClass`, the `.desktop` stem, the `Exec` basename and the
-`Name=` field, in that order, and only then falls back to splitting the class into words. Icons
-and names come from the same lookup, so an app without a PNG still gets its proper name.
-
-### Plugin authorship
-
-`is_authored` treated **any** symlink as the user's work, which credited pre-installed vendor
-plugins (`/opt/superwhisper`, `/usr/share/voxtype`) to them. A symlink now only counts when its
-canonical target lives inside `$HOME` (a real `omarchy dev link`); otherwise the manifest author or
-id must match the local identities.
-
-### Commits and churn
-
-Worktrees share one `--git-common-dir` and therefore one history. The collector was walking each
-checkout separately, so five worktrees multiplied commits and churn by five. Repository identity is
-now the canonical common git dir: history is counted once, while every checkout still counts toward
-the project's `checkouts` number. On this machine: 723 → 309 authored commits, 675,739 → 297,878
-insertions.
-
-Projects are grouped by `origin` URL first; otherwise the longest repo name that prefixes the
-others (`cine-print-gallery` plus four worktrees); otherwise the longest shared hyphenated prefix.
-
-### Clipboard
-
-Omarchy's `clipboard-history.json` **caps at 500 entries**. The slide showing "500" was the cap, not
-a total. The tracker now polls that file (10s, only on mtime change), hashes each entry and adds the
-count of newly seen entries to `Day.clipboard_copies`. The card shows that measured total once it
-exists, and otherwise says plainly that 500 is a window, not a total.
-
-### Music
-
-The soundtrack slide came from real MPRIS data, but 60 seconds of playback was enough to earn a
-whole card, and nothing said where the track came from. The threshold is now 10 minutes, the
-caption names the player (`via Spotify`), and `Day.media_players` keeps player identity so the
-claim is auditable. `NowPlaying` reads `org.mpris.MediaPlayer2.Identity`.
-
-### Slabs that belonged to no desk
-
-Workspace roles and app rankings now drop Your Omarchy itself, so "mostly Your-omarchy" cannot win
-a workspace it was merely opened on.
-
-## Icons (round two)
-
-`icon_path` only looked at four PNG sizes in three themes, so anything that shipped
-`scalable/*.svg` fell back to a letter. It now:
-
-- walks every theme directory under `~/.local/share/icons`, `~/.icons`, `/usr/share/icons`,
-  Flatpak and Snap exports, preferring `scalable/apps/<name>.svg` and otherwise the largest
-  `NxN/apps/<name>.png`;
-- checks absolute `Icon=` paths, `/usr/share/pixmaps` and `~/.icons` for both PNG and SVG;
-- renders SVG through GPUI's asset source, which the app backs with the filesystem.
-
-Flea (`hicolor/scalable/com.thisisgm.flea.svg`) and RPCS3 (`/usr/share/pixmaps/rpcs3.svg`) both
-resolve now. Workspace rows are a typed `Desks` slide carrying the dominant app's name *and* icon,
-instead of a pre-formatted string.
-
-## Project folders in setup
-
-`git::detected_roots` lists every root that exists (built-in defaults plus `project_dirs`) with its
-repository count. Setup's third step shows that list, and a typed path is validated with `is_dir()`,
-appended to `project_dirs`, saved, and the list is rescanned immediately. Backfill runs after this
-step, so a folder added in setup is included in the history rebuilt seconds later.
-
-## Retention vs the yearly recap
-
-`events.jsonl` keeps raw focus/workspace intervals for `retention_days` (default 90), because it is
-the expensive file. `daily/*.json` is never pruned and carries everything the decks need: focus per
-app, workspace dwell and roles, screen minutes, media, clipboard copies, and now the day's longest
-flow.
-
-Yearly aggregation therefore reads daily rollups:
-
-- **Most used apps** — `summary::focus_apps(days)`, previously `tracked::collect(events)`.
-- **Workspaces and roles** — already daily.
-- **Longest flow** — the tracker keeps the current session (30-minute gap tolerance, matching
-  `FLOW_GAP_MINUTES`) and stores `longest_flow_seconds/app/start` on the day. If no daily flow exists
-  yet (older days), the deck falls back to `store.longest_flow()` from the remaining events.
-
-Before this change the yearly "most used apps" and "longest flow" were silently limited to the last
-90 days. Older measured days predate the flow fields, so the first yearly run after upgrading uses
-the event fallback until new days accumulate.
-
-## Code roots in settings
-
-`Access::read` includes `git::detected_roots`, so the settings sheet lists every scanned folder with
-its repository count. `r` opens an inline field; Enter calls `access::save_project_dir`, which
-expands `~`, validates `is_dir()`, deduplicates against configured roots, writes `project_dirs`, and
-the list refreshes on the spot. Onboarding uses the same helper.
+- A Hyprland `bind` line ends with `d`, so a naive "ends with d means a description field" check
+  shifts every plain bind by one field. `bindd`, `bindeld` and `bindrd` are the described forms.
+- Python's `datetime.isoformat()` on a naive datetime emits no offset, which silently fails
+  `chrono`'s RFC 3339 parse and makes every focus interval disappear.
+- Window classes are not app names; always resolve through the desktop entry before display.

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::paths::Paths;
 
 /// One focused window, from the moment it gained focus to the moment it lost it.
-/// Written by `omarchy-wrapped-track`; read back by the slides.
+/// Written by `your-omarchy-track`; read back by the slides.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FocusInterval {
     pub start: DateTime<FixedOffset>,

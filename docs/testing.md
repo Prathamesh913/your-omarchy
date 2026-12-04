@@ -14,7 +14,8 @@ onboarding changes config and service state).
 cargo test
 ```
 
-Expected: `49 passed` across `your-omarchy` (14) and `your-omarchy-core` (35), zero failures.
+Expected: `129 passed` across `your-omarchy` (34), `your-omarchy-core` (92) and
+`your-omarchy-track` (3), zero failures.
 
 What they cover: pacman log parsing (installer sweeps vs user installs), screen-time buckets,
 agent token sums, clipboard host counting, plugin author detection, git language tallying, icon
@@ -25,7 +26,7 @@ summaries, deltas, deck selection.
 cargo build --release -p your-omarchy -p your-omarchy-track
 ```
 
-Expected: two binaries, ~28M and ~1.1M.
+Expected: two binaries; the GUI is roughly 32M, the tracker roughly 6M (unstripped).
 
 ---
 
@@ -355,9 +356,9 @@ Expected: prints the `.svg` path instead, and the SVG opens in a browser.
 your-omarchy notify
 ```
 
-Expected on this machine: the message (`W46 · … focused · … commits`) plus a note that
-`notify-send` is unavailable — it currently fails with an undefined symbol. On a working
-libnotify you get a desktop notification instead.
+Expected: the message (`W46 · … focused · … commits`) plus a note that `notify-send` is
+unavailable when libnotify is broken. On a working libnotify you get a desktop notification
+instead.
 
 ```sh
 systemctl --user list-timers | grep your-omarchy
@@ -377,17 +378,17 @@ Disable it from setup (toggle 3) and confirm the timer goes inactive.
 ```sh
 bash -n install.sh
 bash -n packaging/release-install.sh
-./scripts/package-release.sh 0.4.0
+./scripts/package-release.sh 0.4.1
 ```
 
-Expected: `dist/your-omarchy-0.4.0-x86_64-linux.tar.gz` plus a `.sha256`.
+Expected: `dist/your-omarchy-0.4.1-x86_64-linux.tar.gz` plus a `.sha256`.
 
 Test the tarball's installer without touching your real install:
 
 ```sh
 rm -rf /tmp/reltest /tmp/release && mkdir -p /tmp/release
 tar -xzf dist/your-omarchy-*-x86_64-linux.tar.gz -C /tmp/release
-HOME=/tmp/reltest /tmp/release/your-omarchy-0.4.0/install.sh
+HOME=/tmp/reltest /tmp/release/your-omarchy-0.4.1/install.sh
 ls /tmp/reltest/.local/bin
 HOME=/tmp/reltest /tmp/reltest/.local/bin/your-omarchy doctor | head -3
 HOME=/tmp/reltest /tmp/reltest/.local/bin/your-omarchy --version
@@ -395,7 +396,7 @@ cat /tmp/reltest/.config/your-omarchy/config.toml
 ```
 
 Expected: both binaries, the units, the `.desktop` file, the icon and a config file under
-`/tmp/reltest`; `--version` prints `0.4.0`; `doctor` reports the backfilled days from the host's
+`/tmp/reltest`; `--version` prints `0.4.1`; `doctor` reports the backfilled days from the host's
 pacman log, not an empty store.
 
 The GitHub workflow at `.github/workflows/release.yml` builds this tarball on every `v*` tag and

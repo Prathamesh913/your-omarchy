@@ -313,7 +313,7 @@ fn saved_message(path: &Path) -> String {
     format!("Saved to {} (wl-copy missing)", short_path(path))
 }
 
-/// `~/Pictures/omarchy-wrapped-2026.png` reads better than a temp path.
+/// `~/Pictures/your-omarchy-2026.png` reads better than a temp path.
 fn short_path(path: &Path) -> String {
     let name = path
         .file_name()
@@ -343,7 +343,11 @@ fn pictures_file(extension: &str) -> Result<PathBuf, String> {
     let dir = home.join("Pictures");
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     let year = Local::now().year();
-    Ok(dir.join(format!("omarchy-wrapped-{year}.{extension}")))
+    Ok(dir.join(pictures_name(year, extension)))
+}
+
+fn pictures_name(year: i32, extension: &str) -> String {
+    format!("your-omarchy-{year}.{extension}")
 }
 
 fn notify(message: &str) {
@@ -843,8 +847,9 @@ mod tests {
     #[test]
     fn clipboard_fallbacks_read_from_pictures() {
         assert_eq!(
-            short_path(Path::new("/home/u/Pictures/omarchy-wrapped-2026.png")),
-            "~/Pictures/omarchy-wrapped-2026.png"
+            short_path(Path::new("/home/u/Pictures/your-omarchy-2026.png")),
+            "~/Pictures/your-omarchy-2026.png"
         );
+        assert_eq!(pictures_name(2026, "png"), "your-omarchy-2026.png");
     }
 }

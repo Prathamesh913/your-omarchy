@@ -669,7 +669,7 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("your-omarchy-save-{}.toml", std::process::id()));
         let config = Config {
-            name: "Prathamesh Jadhav".into(),
+            name: "Ada Lovelace".into(),
             store_titles: true,
             weekly_notice: false,
             retention_days: 14,
@@ -678,7 +678,7 @@ mod tests {
         };
         save_config(&path, &config).unwrap();
         let loaded = load_config(&path);
-        assert_eq!(loaded.name, "Prathamesh Jadhav");
+        assert_eq!(loaded.name, "Ada Lovelace");
         assert!(loaded.store_titles);
         assert!(!loaded.weekly_notice);
         assert_eq!(loaded.retention_days, 14);

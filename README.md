@@ -417,6 +417,13 @@ HOME=/tmp/your-omarchy-demo USER=demo ./target/release/your-omarchy recap week -
 
 A manual QA script for every surface is in [docs/testing.md](docs/testing.md).
 
+## Updating
+
+Install the newer tarball the same way. The binaries, units and launcher entry are replaced;
+`~/.config/your-omarchy/config.toml` and `~/.local/state/your-omarchy` are left alone, so your
+consent choices and history survive. Run `your-omarchy doctor` afterwards to confirm the sources
+still resolve.
+
 ## Uninstall
 
 ```sh
