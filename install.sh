@@ -30,6 +30,9 @@ fi
 if [ ! -f "$HOME/.config/your-omarchy/config.toml" ]; then
   install -Dm644 /dev/null "$HOME/.config/your-omarchy/config.toml"
   cat > "$HOME/.config/your-omarchy/config.toml" <<'CFG'
+# Name shown on the cover. Leave empty to use your account's real name,
+# then your git name, then the login username.
+name = ""
 # Window titles can contain URLs and file names, so they are off by default.
 store_titles = false
 # Monday morning nudge when last week's recap is ready.

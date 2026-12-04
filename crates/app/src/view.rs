@@ -391,7 +391,7 @@ impl Deck {
                     .map(|state| state.week)
                     .unwrap_or_else(|| Period::week_of(chrono::Local::now().date_naive()));
                 (
-                    slides::build_period(&self.paths, period, &slides::user_name()),
+                    slides::build_period(&self.paths, period, &slides::user_name_for(&self.paths)),
                     slides::period_badge(&self.paths, period),
                 )
             }

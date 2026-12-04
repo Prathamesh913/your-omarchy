@@ -229,6 +229,8 @@ impl FlowSession {
 
 #[derive(Debug, Clone)]
 pub struct Config {
+    /// Name shown on the cover. Empty means "resolve from the account/git".
+    pub name: String,
     /// Window titles are off by default: they leak URLs and file names.
     pub store_titles: bool,
     /// A desktop notification when the previous week's recap is ready.
@@ -243,6 +245,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            name: String::new(),
             store_titles: false,
             weekly_notice: true,
             retention_days: 90,
@@ -527,8 +530,11 @@ pub fn save_config(path: &Path, config: &Config) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    let name = config.name.replace('\\', "\\\\").replace('"', "\\\"");
     let text = format!(
-        "# Window titles can contain URLs and file names, so they are off by default.\n\
+        "# Name shown on the cover. Empty uses your account name, then git, then $USER.\n\
+         name = \"{}\"\n\
+         # Window titles can contain URLs and file names, so they are off by default.\n\
          store_titles = {}\n\
          # Monday morning nudge when last week's recap is ready.\n\
          weekly_notice = {}\n\
@@ -536,6 +542,7 @@ pub fn save_config(path: &Path, config: &Config) -> io::Result<()> {
          retention_days = {}\n\
          # Extra git roots beyond ~/Projects, ~/dev, ~/src and friends, comma separated.\n\
          project_dirs = \"{}\"\n",
+        name,
         config.store_titles,
         config.weekly_notice,
         config.retention_days,
@@ -556,6 +563,7 @@ pub fn load_config(path: &Path) -> Config {
         };
         let value = value.trim().trim_matches('"');
         match key.trim() {
+            "name" => config.name = value.trim().to_string(),
             "store_titles" => config.store_titles = value == "true",
             "weekly_notice" => config.weekly_notice = value == "true",
             "retention_days" => {
@@ -661,6 +669,7 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("your-omarchy-save-{}.toml", std::process::id()));
         let config = Config {
+            name: "Prathamesh Jadhav".into(),
             store_titles: true,
             weekly_notice: false,
             retention_days: 14,
@@ -669,6 +678,7 @@ mod tests {
         };
         save_config(&path, &config).unwrap();
         let loaded = load_config(&path);
+        assert_eq!(loaded.name, "Prathamesh Jadhav");
         assert!(loaded.store_titles);
         assert!(!loaded.weekly_notice);
         assert_eq!(loaded.retention_days, 14);

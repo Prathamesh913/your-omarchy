@@ -378,6 +378,9 @@ Sources
 `~/.config/your-omarchy/config.toml`:
 
 ```toml
+# Name shown on the cover. Leave empty to use your account's real name,
+# then your git name, then the login username.
+name = ""
 # Window titles can contain URLs and file names, so they are off by default.
 store_titles = false
 # Monday morning nudge when last week's recap is ready.
@@ -388,6 +391,9 @@ retention_days = 90
 animate = true
 ```
 
+The `name` is the one shown on the cover. Leave it empty to use your account's real
+name, then your global git name, then your login name.
+
 ## Requirements
 
 - Omarchy on Hyprland for focus time. Without Hyprland, pacman, git, clipboard and agent data
@@ -397,7 +403,7 @@ animate = true
 ## Development
 
 ```sh
-cargo test        # 128 tests: parsers, store, periods, summaries, archetypes, cards, TUI, track
+cargo test        # 129 tests: parsers, store, periods, summaries, archetypes, cards, TUI, track
 cargo fmt --all
 cargo clippy --workspace -- -D warnings
 ```

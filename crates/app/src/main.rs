@@ -96,7 +96,7 @@ fn main() {
             .map(String::as_str);
         let slides = match kind {
             "week" | "month" => match cli::parse_period(kind, value) {
-                Ok(period) => slides::build_period(&paths, period, &slides::user_name()),
+                Ok(period) => slides::build_period(&paths, period, &slides::user_name_for(&paths)),
                 Err(error) => {
                     eprintln!("{error}");
                     std::process::exit(2);
@@ -136,6 +136,7 @@ fn main() {
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| std::path::PathBuf::from("your-omarchy"));
             let (every, format) = export_choice(&args);
+            let who = slides::user_name_for(&paths);
 
             let result = match kind.as_str() {
                 "week" | "month" => match cli::parse_period(&kind, value) {
@@ -143,9 +144,9 @@ fn main() {
                         let store = Store::discover();
                         let summary = summary::load(&store, period);
                         if every {
-                            export::write_period_all(&summary, &palette, &out)
+                            export::write_period_all(&summary, &palette, &out, &who)
                         } else {
-                            export::write_period_format(&summary, &palette, &out, format)
+                            export::write_period_format(&summary, &palette, &out, format, &who)
                                 .map(|path| vec![path])
                         }
                     }
@@ -160,9 +161,9 @@ fn main() {
                         .map(|p| chrono::Datelike::year(&p.start));
                     let wrapped = Wrapped::load(&paths, year);
                     if every {
-                        export::write_all(&wrapped, &palette, &out)
+                        export::write_all(&wrapped, &palette, &out, &who)
                     } else {
-                        export::write_format(&wrapped, &palette, &out, format)
+                        export::write_format(&wrapped, &palette, &out, format, &who)
                             .map(|path| vec![path])
                     }
                 }
@@ -202,7 +203,9 @@ fn main() {
                 announce_terminal_fallback();
             }
             let slides = match period {
-                Some(period) => slides::build_period(&paths, period, &slides::user_name()),
+                Some(period) => {
+                    slides::build_period(&paths, period, &slides::user_name_for(&paths))
+                }
                 None => {
                     let wrapped = Wrapped::load(&paths, None);
                     slides::build(&wrapped, &paths)
@@ -222,23 +225,26 @@ fn main() {
             open_settings,
             pause,
             no_animate,
-            move || match period {
-                Some(period) => {
-                    let store = Store::discover();
-                    let summary = summary::load(&store, period);
-                    (
-                        slides::build_period(&deck_paths, period, &slides::user_name()),
-                        slides::period_badge(&deck_paths, period),
-                        Some(export::bundle_period(&summary, &deck_palette)),
-                    )
-                }
-                None => {
-                    let wrapped = Wrapped::load(&deck_paths, None);
-                    (
-                        slides::build(&wrapped, &deck_paths),
-                        None,
-                        Some(export::bundle_year(&wrapped, &deck_palette)),
-                    )
+            move || {
+                let who = slides::user_name_for(&deck_paths);
+                match period {
+                    Some(period) => {
+                        let store = Store::discover();
+                        let summary = summary::load(&store, period);
+                        (
+                            slides::build_period(&deck_paths, period, &who),
+                            slides::period_badge(&deck_paths, period),
+                            Some(export::bundle_period(&summary, &deck_palette, &who)),
+                        )
+                    }
+                    None => {
+                        let wrapped = Wrapped::load(&deck_paths, None);
+                        (
+                            slides::build(&wrapped, &deck_paths),
+                            None,
+                            Some(export::bundle_year(&wrapped, &deck_palette, &who)),
+                        )
+                    }
                 }
             },
         );
@@ -259,10 +265,11 @@ fn main() {
             .unwrap_or_else(|| std::path::PathBuf::from("your-omarchy"));
         let (every, format) = export_choice(&args);
         let wrapped = Wrapped::load(&paths, None);
+        let who = slides::user_name_for(&paths);
         let result = if every {
-            export::write_all(&wrapped, &palette, &out)
+            export::write_all(&wrapped, &palette, &out, &who)
         } else {
-            export::write_format(&wrapped, &palette, &out, format).map(|path| vec![path])
+            export::write_format(&wrapped, &palette, &out, format, &who).map(|path| vec![path])
         };
         match result {
             Ok(paths) => {
@@ -297,6 +304,7 @@ fn main() {
         no_animate,
         move || {
             let wrapped = Wrapped::load(&deck_paths, None);
+            let who = slides::user_name_for(&deck_paths);
             (
                 slides::build(&wrapped, &deck_paths),
                 Some(format!(
@@ -309,7 +317,7 @@ fn main() {
                             .date_naive()
                     )
                 )),
-                Some(export::bundle_year(&wrapped, &deck_palette)),
+                Some(export::bundle_year(&wrapped, &deck_palette, &who)),
             )
         },
     );

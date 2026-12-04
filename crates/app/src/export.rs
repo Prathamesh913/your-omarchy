@@ -11,7 +11,6 @@ use chrono::{Datelike, Local};
 use your_omarchy_core::text::{span_minutes, span_seconds, thousands};
 use your_omarchy_core::{PeriodSummary, Wrapped};
 
-use crate::slides;
 use crate::theme::Palette;
 
 const W: u32 = 1080;
@@ -108,16 +107,16 @@ impl ShareBundle {
     }
 }
 
-pub fn bundle_year(wrapped: &Wrapped, palette: &Palette) -> ShareBundle {
+pub fn bundle_year(wrapped: &Wrapped, palette: &Palette, who: &str) -> ShareBundle {
     let year = Local::now().year();
     ShareBundle::from_parts(year.to_string(), |format| {
-        render_year(wrapped, palette, format)
+        render_year(wrapped, palette, format, who)
     })
 }
 
-pub fn bundle_period(summary: &PeriodSummary, palette: &Palette) -> ShareBundle {
+pub fn bundle_period(summary: &PeriodSummary, palette: &Palette, who: &str) -> ShareBundle {
     ShareBundle::from_parts(summary.period.short(), |format| {
-        render_period(summary, palette, format)
+        render_period(summary, palette, format, who)
     })
 }
 
@@ -126,8 +125,9 @@ pub fn write_format(
     palette: &Palette,
     out: &Path,
     format: Format,
+    who: &str,
 ) -> Result<PathBuf, String> {
-    finish(format, render_year(wrapped, palette, format), out)
+    finish(format, render_year(wrapped, palette, format, who), out)
 }
 
 pub fn write_period_format(
@@ -135,15 +135,21 @@ pub fn write_period_format(
     palette: &Palette,
     out: &Path,
     format: Format,
+    who: &str,
 ) -> Result<PathBuf, String> {
-    finish(format, render_period(summary, palette, format), out)
+    finish(format, render_period(summary, palette, format, who), out)
 }
 
 /// `--format all` writes every shape next to the requested path.
-pub fn write_all(wrapped: &Wrapped, palette: &Palette, out: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn write_all(
+    wrapped: &Wrapped,
+    palette: &Palette,
+    out: &Path,
+    who: &str,
+) -> Result<Vec<PathBuf>, String> {
     Format::ALL
         .iter()
-        .map(|format| write_format(wrapped, palette, &suffixed(out, *format), *format))
+        .map(|format| write_format(wrapped, palette, &suffixed(out, *format), *format, who))
         .collect()
 }
 
@@ -151,10 +157,11 @@ pub fn write_period_all(
     summary: &PeriodSummary,
     palette: &Palette,
     out: &Path,
+    who: &str,
 ) -> Result<Vec<PathBuf>, String> {
     Format::ALL
         .iter()
-        .map(|format| write_period_format(summary, palette, &suffixed(out, *format), *format))
+        .map(|format| write_period_format(summary, palette, &suffixed(out, *format), *format, who))
         .collect()
 }
 
@@ -409,7 +416,7 @@ struct Card {
     quote: String,
 }
 
-fn year_card(wrapped: &Wrapped) -> Card {
+fn year_card(wrapped: &Wrapped, who: &str) -> Card {
     let year = Local::now().year();
     let profile = wrapped.archetype();
     let days = wrapped.days_since_install().unwrap_or_default();
@@ -445,14 +452,14 @@ fn year_card(wrapped: &Wrapped) -> Card {
         kicker: format!("YOUR OMARCHY {year}"),
         big: year.to_string(),
         subtitle: format!("{days} days of Omarchy. The receipts."),
-        greeting: format!("{}, {} at heart.", slides::user_name(), profile.title()),
+        greeting: format!("{}, {} at heart.", who, profile.title()),
         rows,
         footer: host(&wrapped.hostname),
         quote: profile.signature,
     }
 }
 
-fn period_card(summary: &PeriodSummary) -> Card {
+fn period_card(summary: &PeriodSummary, who: &str) -> Card {
     let period = summary.period;
     let profile = summary.archetype();
     let badge = format!(
@@ -476,7 +483,7 @@ fn period_card(summary: &PeriodSummary) -> Card {
         kicker: format!("YOUR OMARCHY · {}", period.short().to_uppercase()),
         big: period.short(),
         subtitle: period.label(),
-        greeting: format!("{}, here is your {}.", slides::user_name(), period.noun()),
+        greeting: format!("{}, here is your {}.", who, period.noun()),
         rows,
         footer: badge,
         quote: profile.signature,
@@ -493,13 +500,13 @@ fn focus_label(seconds: u64) -> String {
     }
 }
 
-fn render_year(wrapped: &Wrapped, palette: &Palette, format: Format) -> String {
-    let card = year_card(wrapped);
+fn render_year(wrapped: &Wrapped, palette: &Palette, format: Format, who: &str) -> String {
+    let card = year_card(wrapped, who);
     render(palette, format, &card)
 }
 
-fn render_period(summary: &PeriodSummary, palette: &Palette, format: Format) -> String {
-    let card = period_card(summary);
+fn render_period(summary: &PeriodSummary, palette: &Palette, format: Format, who: &str) -> String {
+    let card = period_card(summary, who);
     render(palette, format, &card)
 }
 
@@ -790,22 +797,22 @@ mod tests {
 
     #[test]
     fn square_cards_use_a_square_viewbox() {
-        let svg = render_year(&Wrapped::default(), &palette(), Format::Square);
+        let svg = render_year(&Wrapped::default(), &palette(), Format::Square, "Demo");
         assert!(svg.contains(r#"width="1080" height="1080""#));
         assert!(svg.contains("viewBox=\"0 0 1080 1080\""));
     }
 
     #[test]
     fn story_cards_are_taller_than_banners() {
-        let story = render_year(&Wrapped::default(), &palette(), Format::Story);
+        let story = render_year(&Wrapped::default(), &palette(), Format::Story, "Demo");
         assert!(story.contains(r#"height="1920""#));
-        let banner = render_year(&Wrapped::default(), &palette(), Format::Banner);
+        let banner = render_year(&Wrapped::default(), &palette(), Format::Banner, "Demo");
         assert!(banner.contains(r#"height="1350""#));
     }
 
     #[test]
     fn terminal_card_has_box_borders_and_colour() {
-        let card = render_year(&Wrapped::default(), &palette(), Format::Terminal);
+        let card = render_year(&Wrapped::default(), &palette(), Format::Terminal, "Demo");
         assert!(card.starts_with('╭'));
         assert!(card.contains("╰"));
         assert!(card.contains("YOUR OMARCHY"));
@@ -814,7 +821,7 @@ mod tests {
 
     #[test]
     fn bundles_hold_all_four_formats() {
-        let bundle = bundle_year(&Wrapped::default(), &palette());
+        let bundle = bundle_year(&Wrapped::default(), &palette(), "Demo");
         assert_eq!(bundle.cards.len(), 4);
         for format in Format::ALL {
             assert!(bundle.card(format).is_some());

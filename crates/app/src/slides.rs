@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::process::Command;
 
 use chrono::{Datelike, Local, NaiveDate};
 use your_omarchy_core::period::Period;
-use your_omarchy_core::store::Store;
+use your_omarchy_core::store::{load_config, Store};
 use your_omarchy_core::summary::{self, delta};
 use your_omarchy_core::text::{
     full_date, hour_label, month_day, span_minutes, span_seconds, thousands,
@@ -311,7 +312,7 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
         .map(|at| at.with_timezone(&Local).year())
         .unwrap_or_else(|| Local::now().year());
     let days = wrapped.days_since_install();
-    let who = display_name(wrapped);
+    let who = display_name(wrapped, paths);
 
     slides.push(Slide::Cover {
         hostname: who.clone(),
@@ -1069,32 +1070,122 @@ pub fn build(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> Vec<Slide> 
     slides
 }
 
-/// `prathamesh913` is not a name anyone wants on a title card.
-fn display_name(wrapped: &Wrapped) -> String {
-    let user = wrapped.system.user.trim();
-    if user.is_empty() {
-        return if wrapped.hostname.is_empty() {
-            user_name()
-        } else {
-            host_label(&wrapped.hostname)
-        };
-    }
-    name_from(user)
+/// The name on the cover. Explicit config wins, then the account's GECOS
+/// name, then the git identity, then the login name, then the hostname.
+fn display_name(wrapped: &Wrapped, paths: &your_omarchy_core::Paths) -> String {
+    let configured = load_config(&paths.your_omarchy_config()).name;
+    resolve_name(&configured, &wrapped.system.user, &wrapped.hostname)
 }
 
-/// The same name without loading every collector, for period decks.
-pub fn user_name() -> String {
+/// The same resolver without loading every collector, for period decks.
+pub fn user_name_for(paths: &your_omarchy_core::Paths) -> String {
+    let configured = load_config(&paths.your_omarchy_config()).name;
     let user = std::env::var("USER").unwrap_or_default();
-    name_from(user.trim())
+    let hostname = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
+    resolve_name(&configured, user.trim(), hostname.trim())
 }
 
-fn name_from(user: &str) -> String {
-    if user.is_empty() {
-        return "this machine".into();
+fn resolve_name(configured: &str, user: &str, hostname: &str) -> String {
+    if let Some(name) = non_empty(configured) {
+        return name;
     }
-    let trimmed = user.trim_end_matches(|c: char| c.is_ascii_digit());
-    let name = if trimmed.is_empty() { user } else { trimmed };
-    title_case(&name.replace(['_', '.'], " "))
+    if let Some(name) = gecos_name(user) {
+        return name;
+    }
+    if let Some(name) = git_name() {
+        return name;
+    }
+    if let Some(name) = username_name(user) {
+        return name;
+    }
+    if let Some(name) = non_empty(hostname) {
+        return title_case(&name);
+    }
+    "this machine".into()
+}
+
+fn non_empty(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+fn gecos_name(user: &str) -> Option<String> {
+    let user = user.trim();
+    if user.is_empty() {
+        return None;
+    }
+    let output = Command::new("getent")
+        .args(["passwd", user])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let line = raw.lines().next()?;
+    let gecos = line.split(':').nth(4)?.trim();
+    if gecos.is_empty() || gecos.eq_ignore_ascii_case(user) || gecos.eq_ignore_ascii_case("root") {
+        return None;
+    }
+    // GECOS is `Full Name,Room,Work Phone,Home Phone`; the first field is the name.
+    let name = gecos.split(',').next().unwrap_or("").trim();
+    source_name(name)
+}
+
+fn git_name() -> Option<String> {
+    let global = Command::new("git")
+        .args(["config", "--global", "user.name"])
+        .output()
+        .ok()?;
+    let name = String::from_utf8_lossy(&global.stdout);
+    if let Some(name) = source_name(name.trim()) {
+        return Some(name);
+    }
+    let local = Command::new("git")
+        .args(["config", "user.name"])
+        .output()
+        .ok()?;
+    let name = String::from_utf8_lossy(&local.stdout);
+    source_name(name.trim())
+}
+
+/// A git/GECOS name can itself be a handle (`Prathamesh913`); apply the same
+/// conservative suffix rule before title-casing it.
+fn source_name(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    non_empty(&title_case(strip_username_suffix(raw)))
+}
+
+fn username_name(user: &str) -> Option<String> {
+    let user = user.trim();
+    if user.is_empty() {
+        return None;
+    }
+    let stem = strip_username_suffix(user);
+    let spaced = stem.replace(['_', '.'], " ");
+    non_empty(&title_case(&spaced))
+}
+
+/// `prathamesh913` is a username with a disambiguator; `dan2` and `user42` are
+/// names or handles that happen to end in digits. Only strip a long numeric
+/// suffix from a reasonably long stem.
+fn strip_username_suffix(user: &str) -> &str {
+    let stem = user.trim_end_matches(|c: char| c.is_ascii_digit());
+    let digits = user.chars().count() - stem.chars().count();
+    let stem_len = stem.chars().count();
+    if digits >= 3 && stem_len >= 5 {
+        stem
+    } else {
+        user
+    }
+}
+
+#[cfg(test)]
+fn name_from(user: &str) -> String {
+    username_name(user).unwrap_or_else(|| "this machine".into())
 }
 
 fn author_label(author: &str) -> String {
@@ -1116,11 +1207,20 @@ fn host_label(hostname: &str) -> String {
 }
 
 fn title_case(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-        None => String::new(),
+    let mut out = String::new();
+    let mut capitalize = true;
+    for ch in text.chars() {
+        if ch.is_whitespace() || matches!(ch, '-' | '_' | '.' | '\'') {
+            out.push(if ch.is_whitespace() { ' ' } else { ch });
+            capitalize = true;
+        } else if capitalize {
+            out.extend(ch.to_uppercase());
+            capitalize = false;
+        } else {
+            out.push(ch);
+        }
     }
+    out.trim().to_string()
 }
 
 /// Window classes are lower-case app ids; slides want "Alacritty", "Zen".
@@ -1645,6 +1745,17 @@ pub fn period_badge(paths: &your_omarchy_core::Paths, period: Period) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_are_titled_per_word_and_keep_short_numeric_suffixes() {
+        assert_eq!(name_from("prathamesh913"), "Prathamesh");
+        assert_eq!(name_from("dan2"), "Dan2");
+        assert_eq!(name_from("user42"), "User42");
+        assert_eq!(name_from("mary jane"), "Mary Jane");
+        assert_eq!(name_from("o'connor"), "O'Connor");
+        assert_eq!(name_from(""), "this machine");
+        assert_eq!(source_name("Prathamesh913").as_deref(), Some("Prathamesh"));
+    }
 
     #[test]
     fn compacts_token_counts() {

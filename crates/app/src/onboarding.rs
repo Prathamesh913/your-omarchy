@@ -234,15 +234,16 @@ impl Onboarding {
     fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>, target: Target) {
         let _ = Store::discover().set_onboarded(true);
 
+        let who = slides::user_name_for(&self.paths);
         let (slides, badge, studio) = match target {
             Target::Period => {
                 let period = slides::best_period(&self.paths);
                 let store = Store::at(self.paths.your_omarchy_state());
                 let summary = summary::load(&store, period);
                 (
-                    slides::build_period(&self.paths, period, &slides::user_name()),
+                    slides::build_period(&self.paths, period, &who),
                     slides::period_badge(&self.paths, period),
-                    Some(export::bundle_period(&summary, &self.palette)),
+                    Some(export::bundle_period(&summary, &self.palette, &who)),
                 )
             }
             Target::Year => {
@@ -250,7 +251,7 @@ impl Onboarding {
                 (
                     slides::build(&wrapped, &self.paths),
                     None,
-                    Some(export::bundle_year(&wrapped, &self.palette)),
+                    Some(export::bundle_year(&wrapped, &self.palette, &who)),
                 )
             }
         };
